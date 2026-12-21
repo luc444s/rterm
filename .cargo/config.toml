@@ -1,0 +1,5 @@
+# Debian arm64 uses 4 KiB pages. GNU ld otherwise aligns PT_LOAD segments to
+# 64 KiB on aarch64, adding ~47 KiB of padding to an already small binary.
+# Remove this setting if you target a 64 KiB-page kernel.
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=4096"]
