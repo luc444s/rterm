@@ -1,0 +1,22 @@
+[package]
+name = "rterm"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.86"
+description = "Minimal CPU-only terminal host engine for Roxi"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "rterm"
+path = "src/main.rs"
+
+[dependencies]
+ab_glyph = "0.2.32"
+libc = "0.2"
+unicode-width = "0.2"
+vte = "0.15"
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.12", features = ["client", "staging"] }
+xkbcommon = "0.9.0"
+x11rb = { version = "0.13.2", features = ["shm"] }
