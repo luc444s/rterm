@@ -20,6 +20,7 @@
 //! * [`cli`]: command line parsing for the `rterm` binary.
 
 mod buffer_format;
+mod child_env;
 pub mod cli;
 mod csd;
 mod damage;

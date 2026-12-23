@@ -1,5 +1,6 @@
 //! Host event loop wiring PTY, terminal parser and Wayland backend.
 
+use crate::child_env::configure_child_env;
 use crate::cli::{Backend as BackendChoice, Options};
 use crate::forward::forward_input;
 use crate::input::InputEvent;
@@ -266,38 +267,6 @@ fn event_loop(
                 Err(err) => return Err(format!("PTY read failed: {err}")),
             }
         }
-    }
-}
-
-fn configure_child_env(options: &Options, cols: u16, rows: u16) {
-    // GNOME keybindings launch commands without WAYLAND_DISPLAY; rterm can
-    // infer the default Wayland socket, and children/apps need the variable.
-    let wants_wayland = match options.backend {
-        BackendChoice::Wayland => true,
-        BackendChoice::X11 => false,
-        BackendChoice::Auto => {
-            let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
-            session != "x11" && std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty())
-        }
-    };
-    if wants_wayland
-        && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|value| value.is_empty())
-        && let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR")
-        && std::path::Path::new(&runtime_dir)
-            .join("wayland-0")
-            .exists()
-    {
-        // SAFETY: called once before the PTY is forked and before any threads exist.
-        unsafe {
-            std::env::set_var("WAYLAND_DISPLAY", "wayland-0");
-        }
-    }
-    // SAFETY: called once before the PTY is forked and before any threads exist.
-    unsafe {
-        std::env::set_var("TERM", "xterm-256color");
-        std::env::set_var("COLORTERM", "truecolor");
-        std::env::set_var("COLUMNS", cols.to_string());
-        std::env::set_var("LINES", rows.to_string());
     }
 }
 
