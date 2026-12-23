@@ -66,7 +66,7 @@ target/debug/rterm --backend=auto --single-instance -e roxi -show drun
 Opciones: `--backend=auto|wayland|x11` (o `--backend wayland`),
 `--format=auto|rgb565|argb8888`, `--single-instance`, `-e CMD [ARGS...]`,
 `--cols N`, `--rows N`, `--font PATH`, `--font-px N`, `--key-repeat N`,
-`--scale N`, `--help`, `--version`.
+`--scale N`, `-f`/`--normal-window`, `--help`, `--version`.
 Por defecto usa 88×22 celdas, `backend=auto` (prefiere Wayland si la sesión lo
 indica o existe `WAYLAND_DISPLAY`/`wayland-0`; si no, X11 con `DISPLAY`) y
 `--format=auto` (RGB565 si el compositor Wayland lo anuncia, si no ARGB8888;
@@ -79,7 +79,11 @@ nueva ventana en el escritorio actual, de modo que `Super+D` siempre aparece en
 el escritorio donde se pulsa. `--key-repeat N` fija la tasa de repetición de
 teclas en eventos por segundo (por defecto 25; `0` la desactiva) tras 500 ms
 iniciales; `rterm` sintetiza la repetición en el host para Wayland y pide
-auto-repeat detectable al servidor en X11.
+auto-repeat detectable al servidor en X11. En X11 la ventana por defecto es
+override-redirect centrada y apilada encima; `-f` (o `--normal-window`) crea
+una ventana normal gestionada por el gestor de ventanas, con tamaño fijo al
+grid actual, sin override-redirect ni apilado forzado. En Wayland la ventana
+ya es normal y gestionada por el compositor.
 
 ## Dependencias
 

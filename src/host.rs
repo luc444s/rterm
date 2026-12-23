@@ -97,6 +97,7 @@ fn connect_backend(options: &Options) -> Result<Box<dyn WindowBackend>, String> 
             options.cols as usize,
             options.rows as usize,
             options.format,
+            options.normal_window,
         )
         .map(|backend| Box::new(backend) as Box<dyn WindowBackend>)
     };

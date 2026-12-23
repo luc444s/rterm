@@ -14,6 +14,7 @@ use std::path::Path;
 use std::ptr;
 use x11rb::CURRENT_TIME;
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::properties::WmSizeHints;
 use x11rb::protocol::Event;
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
@@ -204,6 +205,7 @@ impl Backend {
         cols: usize,
         rows: usize,
         format_choice: FormatChoice,
+        normal_window: bool,
     ) -> Result<Self, String> {
         if format_choice == FormatChoice::Rgb565 {
             return Err("RGB565 format is only supported by the Wayland backend".to_string());
@@ -259,7 +261,7 @@ impl Backend {
         let aux = CreateWindowAux::new()
             .background_pixel(0)
             .event_mask(event_mask)
-            .override_redirect(1);
+            .override_redirect(u32::from(!normal_window));
         conn.create_window(
             depth,
             window,
@@ -282,13 +284,18 @@ impl Backend {
         .map_err(|err| format!("X11 create_gc failed: {err}"))?;
 
         set_window_properties(&conn, window)?;
+        if normal_window {
+            set_fixed_size_hints(&conn, window, width, height)?;
+        }
         conn.map_window(window)
             .map_err(|err| format!("X11 map_window failed: {err}"))?;
-        conn.configure_window(
-            window,
-            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
-        )
-        .map_err(|err| format!("X11 configure_window failed: {err}"))?;
+        if !normal_window {
+            conn.configure_window(
+                window,
+                &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+            )
+            .map_err(|err| format!("X11 configure_window failed: {err}"))?;
+        }
         conn.set_input_focus(InputFocus::PARENT, window, CURRENT_TIME)
             .map_err(|err| format!("X11 set_input_focus failed: {err}"))?;
         conn.flush()
@@ -639,6 +646,44 @@ fn set_window_properties(conn: &RustConnection, window: xproto::Window) -> Resul
         .atom;
     conn.change_property8(PropMode::REPLACE, window, net_wm_name, utf8_string, b"Roxi")
         .map_err(|err| format!("X11 _NET_WM_NAME failed: {err}"))?;
+    let wm_protocols = conn
+        .intern_atom(false, b"WM_PROTOCOLS")
+        .map_err(|err| format!("X11 intern_atom failed: {err}"))?
+        .reply()
+        .map_err(|err| format!("X11 intern_atom reply failed: {err}"))?
+        .atom;
+    let wm_delete_window = conn
+        .intern_atom(false, b"WM_DELETE_WINDOW")
+        .map_err(|err| format!("X11 intern_atom failed: {err}"))?
+        .reply()
+        .map_err(|err| format!("X11 intern_atom reply failed: {err}"))?
+        .atom;
+    conn.change_property32(
+        PropMode::REPLACE,
+        window,
+        wm_protocols,
+        AtomEnum::ATOM,
+        &[wm_delete_window],
+    )
+    .map_err(|err| format!("X11 WM_PROTOCOLS failed: {err}"))?;
+    Ok(())
+}
+
+fn set_fixed_size_hints(
+    conn: &RustConnection,
+    window: xproto::Window,
+    width: usize,
+    height: usize,
+) -> Result<(), String> {
+    let size = (width as i32, height as i32);
+    let hints = WmSizeHints {
+        min_size: Some(size),
+        max_size: Some(size),
+        ..WmSizeHints::default()
+    };
+    hints
+        .set_normal_hints(conn, window)
+        .map_err(|err| format!("X11 WM_NORMAL_HINTS failed: {err}"))?;
     Ok(())
 }
 

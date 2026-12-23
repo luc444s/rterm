@@ -31,6 +31,7 @@ pub struct Options {
     pub font: Option<PathBuf>,
     pub font_px: Option<f32>,
     pub key_repeat: u32,
+    pub normal_window: bool,
     pub scale: Option<u32>,
     pub command: Vec<String>,
 }
@@ -63,6 +64,7 @@ OPTIONS:
     --font-px N           Base font size in logical pixels (default: 16)
     --key-repeat N        Key repeat rate in events/sec, 0 disables (default: 25)
     --scale N             Integer HiDPI scale factor
+    -f, --normal-window   Managed normal window instead of overlaid (X11)
     -e CMD [ARGS...]      Command and arguments to run directly in the PTY
     -h, --help            Show this help
     -V, --version         Show version
@@ -79,6 +81,7 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
     let mut font = None;
     let mut font_px = None;
     let mut key_repeat = crate::repeat::DEFAULT_KEY_REPEAT;
+    let mut normal_window = false;
     let mut scale = None;
     let mut command: Vec<String> = Vec::new();
 
@@ -88,6 +91,7 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
         match arg {
             "-h" | "--help" => return Ok(CliAction::Help),
             "-V" | "--version" => return Ok(CliAction::Version),
+            "-f" | "--normal-window" => normal_window = true,
             "--single-instance" => single_instance = true,
             "-e" => {
                 if i + 1 >= args.len() {
@@ -197,6 +201,7 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
         font,
         font_px,
         key_repeat,
+        normal_window,
         scale,
         command,
     }))
@@ -306,6 +311,7 @@ mod tests {
         assert_eq!(opts.cols, 88);
         assert_eq!(opts.rows, 22);
         assert_eq!(opts.key_repeat, crate::repeat::DEFAULT_KEY_REPEAT);
+        assert!(!opts.normal_window);
         assert_eq!(opts.command, vec!["roxi", "-show", "drun"]);
     }
 
@@ -376,6 +382,17 @@ mod tests {
         }
         assert!(parse_args(&args(&["--key-repeat", "fast", "-e", "true"])).is_err());
         assert!(parse_args(&args(&["--key-repeat", "-1", "-e", "true"])).is_err());
+    }
+
+    #[test]
+    fn parses_normal_window_flag() {
+        for flag in ["-f", "--normal-window"] {
+            let action = parse_args(&args(&[flag, "-e", "true"])).unwrap();
+            let CliAction::Run(opts) = action else {
+                panic!("expected Run");
+            };
+            assert!(opts.normal_window);
+        }
     }
 
     #[test]
