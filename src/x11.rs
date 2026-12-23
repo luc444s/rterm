@@ -8,13 +8,13 @@ use crate::grid::{Cell, Grid};
 use crate::input::{InputEvent, Key, Modifiers};
 use crate::mouse::{MouseButton, MouseEventKind};
 use crate::render::Renderer;
+use crate::window_layout::grid_for_surface;
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::ptr;
 use x11rb::CURRENT_TIME;
 use x11rb::connection::{Connection, RequestConnection};
-use x11rb::properties::WmSizeHints;
 use x11rb::protocol::Event;
 use x11rb::protocol::shm::{self, ConnectionExt as _};
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
@@ -203,7 +203,6 @@ pub struct Backend {
     renderer: Renderer,
     cols: usize,
     rows: usize,
-    normal_window: bool,
     pending_resize: Option<(u16, u16)>,
     buffer: PixelBuffer,
     keymap: KeyMap,
@@ -256,7 +255,6 @@ impl Backend {
         let scale = forced_scale.unwrap_or(1).max(1);
         let renderer = Renderer::load_with_font_px(font, scale, font_px)?;
         let (width, height) = renderer.buffer_size(cols, rows);
-        let (cell_w, cell_h) = renderer.cell_size();
         if width > u16::MAX as usize || height > u16::MAX as usize {
             return Err("X11 window exceeds 65535 pixels".to_string());
         }
@@ -306,9 +304,6 @@ impl Backend {
         .map_err(|err| format!("X11 create_gc failed: {err}"))?;
 
         set_window_properties(&conn, window)?;
-        if normal_window {
-            set_cell_size_hints(&conn, window, cell_w, cell_h)?;
-        }
         conn.map_window(window)
             .map_err(|err| format!("X11 map_window failed: {err}"))?;
         if !normal_window {
@@ -336,7 +331,6 @@ impl Backend {
             renderer,
             cols,
             rows,
-            normal_window,
             pending_resize: None,
             buffer,
             keymap,
@@ -414,16 +408,19 @@ impl Backend {
                 }
             }
             Event::ConfigureNotify(event) => {
-                if !self.normal_window
-                    || event.event != self.window
-                    || event.width == 0
-                    || event.height == 0
-                {
+                if event.event != self.window || event.width == 0 || event.height == 0 {
                     return;
                 }
                 let (cell_w, cell_h) = self.renderer.cell_size();
-                let cols = (event.width as usize / cell_w.max(1)).clamp(1, u16::MAX as usize);
-                let rows = (event.height as usize / cell_h.max(1)).clamp(1, u16::MAX as usize);
+                let (cols, rows) = grid_for_surface(
+                    event.width as usize,
+                    event.height as usize,
+                    cell_w,
+                    cell_h,
+                    0,
+                );
+                let cols = cols.min(u16::MAX as usize);
+                let rows = rows.min(u16::MAX as usize);
                 if cols != self.cols || rows != self.rows {
                     self.cols = cols;
                     self.rows = rows;
@@ -705,25 +702,6 @@ fn set_window_properties(conn: &RustConnection, window: xproto::Window) -> Resul
         &[wm_delete_window],
     )
     .map_err(|err| format!("X11 WM_PROTOCOLS failed: {err}"))?;
-    Ok(())
-}
-
-fn set_cell_size_hints(
-    conn: &RustConnection,
-    window: xproto::Window,
-    cell_w: usize,
-    cell_h: usize,
-) -> Result<(), String> {
-    let cell = (cell_w.max(1) as i32, cell_h.max(1) as i32);
-    let hints = WmSizeHints {
-        min_size: Some(cell),
-        size_increment: Some(cell),
-        base_size: Some((0, 0)),
-        ..WmSizeHints::default()
-    };
-    hints
-        .set_normal_hints(conn, window)
-        .map_err(|err| format!("X11 WM_NORMAL_HINTS failed: {err}"))?;
     Ok(())
 }
 

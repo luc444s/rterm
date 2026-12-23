@@ -10,6 +10,7 @@ use crate::grid::{Cell, Grid};
 pub use crate::input::InputEvent;
 use crate::render::Renderer;
 use crate::wayland_input::{Geometry, InputState};
+use crate::window_layout::{CSD_TITLEBAR_H, grid_for_surface, surface_size};
 use std::env;
 use std::ffi::CString;
 use std::io;
@@ -28,7 +29,6 @@ use wayland_protocols::xdg::decoration::zv1::client::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
-pub(crate) const TITLEBAR_H: usize = 28;
 const TITLEBAR_TITLE: &str = "Roxi";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,7 +299,7 @@ impl Backend {
         }
 
         let (cell_w, cell_h) = renderer.logical_cell_size();
-        let titlebar_h = if normal_window { TITLEBAR_H } else { 0 };
+        let titlebar_h = if normal_window { CSD_TITLEBAR_H } else { 0 };
         state.input.geometry = Geometry {
             cols,
             rows,
@@ -307,12 +307,8 @@ impl Backend {
             cell_h,
             titlebar_h,
         };
-        xdg_surface.set_window_geometry(
-            0,
-            0,
-            (cols * cell_w) as i32,
-            (rows * cell_h + titlebar_h) as i32,
-        );
+        let (win_w, win_h) = surface_size(cols, rows, cell_w, cell_h, titlebar_h);
+        xdg_surface.set_window_geometry(0, 0, win_w as i32, win_h as i32);
 
         let token_proxy = state.activation.as_ref().map(|activation| {
             let token = activation.get_activation_token(&qh, ());
@@ -378,17 +374,18 @@ impl Backend {
     }
 
     fn sync_size(&mut self) {
-        if !self.normal_window {
-            self.state.requested_size = None;
-            return;
-        }
         let Some((width, height)) = self.state.requested_size.take() else {
             return;
         };
         let (cell_w, cell_h) = self.renderer.logical_cell_size();
         let titlebar_h = self.titlebar_logical_h();
-        let cols = (width.max(0) as usize / cell_w.max(1)).max(1);
-        let rows = ((height.max(0) as usize).saturating_sub(titlebar_h) / cell_h.max(1)).max(1);
+        let (cols, rows) = grid_for_surface(
+            width.max(0) as usize,
+            height.max(0) as usize,
+            cell_w,
+            cell_h,
+            titlebar_h,
+        );
         if cols == self.cols && rows == self.rows {
             return;
         }
@@ -398,19 +395,19 @@ impl Backend {
         self.state.input.geometry.rows = rows;
         self.state.input.geometry.titlebar_h = titlebar_h;
         if let Some(surface) = &self.state.xdg_surface {
-            surface.set_window_geometry(
-                0,
-                0,
-                (cols * cell_w) as i32,
-                (rows * cell_h + titlebar_h) as i32,
-            );
+            let (win_w, win_h) = surface_size(cols, rows, cell_w, cell_h, titlebar_h);
+            surface.set_window_geometry(0, 0, win_w as i32, win_h as i32);
         }
         self.pending_resize = Some((cols as u16, rows as u16));
         self.state.redraw = true;
     }
 
     fn titlebar_logical_h(&self) -> usize {
-        if self.normal_window { TITLEBAR_H } else { 0 }
+        if self.normal_window {
+            CSD_TITLEBAR_H
+        } else {
+            0
+        }
     }
 
     fn titlebar_px(&self) -> usize {

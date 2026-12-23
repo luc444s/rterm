@@ -1,6 +1,6 @@
 //! Host event loop wiring PTY, terminal parser and Wayland backend.
 
-use crate::cli::{Backend as BackendChoice, DEFAULT_COLS, DEFAULT_ROWS, Options};
+use crate::cli::{Backend as BackendChoice, Options};
 use crate::input::{InputEvent, encode_key_with_mods};
 use crate::mouse::{MouseButton, MouseEvent, MouseEventKind, encode_mouse};
 use crate::pty::Pty;
@@ -17,7 +17,8 @@ pub fn run(options: &Options) -> Result<(), String> {
     } else {
         None
     };
-    let (cols, rows) = initial_grid(options);
+    let (cols, rows) =
+        crate::window_layout::initial_grid(options.normal_window, options.cols, options.rows);
     configure_child_env(options, cols, rows);
     let argv: Vec<&str> = options.command.iter().map(String::as_str).collect();
     let mut pty =
@@ -76,14 +77,6 @@ fn wayland_available() -> bool {
 
 fn x11_available() -> bool {
     std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
-}
-
-fn initial_grid(options: &Options) -> (u16, u16) {
-    if options.normal_window {
-        (DEFAULT_COLS, DEFAULT_ROWS)
-    } else {
-        (options.cols, options.rows)
-    }
 }
 
 fn connect_backend(

@@ -33,4 +33,5 @@ pub mod vt;
 pub mod wayland;
 mod wayland_input;
 pub mod window;
+pub mod window_layout;
 pub mod x11;
