@@ -202,6 +202,7 @@ pub struct Grid {
     saved_col: usize,
     saved_row: usize,
     wrap_pending: bool,
+    pending_scroll: Vec<Vec<Cell>>,
 }
 
 impl Grid {
@@ -218,6 +219,7 @@ impl Grid {
             saved_col: 0,
             saved_row: 0,
             wrap_pending: false,
+            pending_scroll: Vec::new(),
         }
     }
 
@@ -243,6 +245,14 @@ impl Grid {
 
     pub fn cells(&self) -> &[Cell] {
         &self.cells
+    }
+
+    pub(crate) fn cells_mut(&mut self) -> &mut [Cell] {
+        &mut self.cells
+    }
+
+    pub(crate) fn take_scrolled_rows(&mut self) -> Vec<Vec<Cell>> {
+        std::mem::take(&mut self.pending_scroll)
     }
 
     /// Text of one row, replacing continuation cells of wide glyphs with
@@ -363,6 +373,9 @@ impl Grid {
         let n = n.min(self.rows);
         if n == 0 {
             return;
+        }
+        for row in self.cells[..n * self.cols].chunks(self.cols) {
+            self.pending_scroll.push(row.to_vec());
         }
         self.cells.copy_within(n * self.cols.., 0);
         let tail = &mut self.cells[(self.rows - n) * self.cols..];

@@ -4,6 +4,7 @@
 //! VT sequences needed by a simple terminal host.
 
 use crate::grid::{Attrs, Color, Grid};
+use crate::scrollback::Scrollback;
 use vte::{Params, Perform};
 
 /// Mouse reporting mode enabled by DEC private modes.
@@ -132,6 +133,7 @@ impl State {
 pub struct Terminal {
     parser: vte::Parser,
     state: State,
+    pub(crate) scrollback: Scrollback,
 }
 
 impl Terminal {
@@ -139,12 +141,16 @@ impl Terminal {
         Self {
             parser: vte::Parser::new(),
             state: State::new(cols, rows),
+            scrollback: Scrollback::new(),
         }
     }
 
     /// Feed raw bytes from the PTY into the incremental parser.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.state, bytes);
+        let scrolled = self.state.main.take_scrolled_rows();
+        let _ = self.state.alt.take_scrolled_rows();
+        self.scrollback.record(scrolled);
     }
 
     /// Active grid (main or alternate screen).
@@ -196,8 +202,12 @@ impl Terminal {
 
     /// Resize both screens preserving the top-left region.
     pub fn resize(&mut self, cols: usize, rows: usize) {
+        let changed = self.state.main.cols() != cols || self.state.main.rows() != rows;
         self.state.main.resize(cols, rows);
         self.state.alt.resize(cols, rows);
+        if changed {
+            self.scrollback.clear();
+        }
     }
 }
 

@@ -1,11 +1,11 @@
 //! Host event loop wiring PTY, terminal parser and Wayland backend.
 
 use crate::cli::{Backend as BackendChoice, Options};
-use crate::input::{InputEvent, encode_key_with_mods};
-use crate::mouse::{MouseButton, MouseEvent, MouseEventKind, encode_mouse};
+use crate::forward::forward_input;
+use crate::input::InputEvent;
 use crate::pty::Pty;
 use crate::repeat::KeyRepeat;
-use crate::vt::{MouseMode, Terminal};
+use crate::vt::Terminal;
 use crate::window::WindowBackend;
 use std::io;
 use std::mem::MaybeUninit;
@@ -41,11 +41,13 @@ pub fn run(options: &Options) -> Result<(), String> {
     };
 
     let mut terminal = Terminal::new(cols as usize, rows as usize);
+    terminal.set_scrollback_enabled(options.normal_window);
     let mut state = LoopState {
         dirty: true,
         input_events: Vec::with_capacity(16),
         repeat: KeyRepeat::new(options.key_repeat),
         started: Instant::now(),
+        normal_window: options.normal_window,
     };
     let result = event_loop(
         &mut pty,
@@ -142,6 +144,7 @@ struct LoopState {
     input_events: Vec<InputEvent>,
     repeat: KeyRepeat,
     started: Instant,
+    normal_window: bool,
 }
 
 fn event_loop(
@@ -169,6 +172,8 @@ fn event_loop(
             &mut state.input_events,
             &mut state.repeat,
             state.started.elapsed(),
+            &mut state.dirty,
+            state.normal_window,
         );
 
         if let Some(status) = pty
@@ -181,7 +186,12 @@ fn event_loop(
 
         if state.dirty || backend.take_redraw() {
             if backend.is_configured() {
-                if backend.present(terminal.grid(), terminal.cursor_visible())? {
+                let view = terminal.view_grid();
+                let (grid, cursor_visible) = match &view {
+                    Some(view) => (view, false),
+                    None => (terminal.grid(), terminal.cursor_visible()),
+                };
+                if backend.present(grid, cursor_visible)? {
                     state.dirty = false;
                 } else {
                     backend.request_redraw();
@@ -254,51 +264,6 @@ fn event_loop(
                 Err(err) => return Err(format!("PTY read failed: {err}")),
             }
         }
-    }
-}
-
-fn forward_input(
-    backend: &mut dyn WindowBackend,
-    terminal: &Terminal,
-    pty: &mut Pty,
-    events: &mut Vec<InputEvent>,
-    repeat: &mut KeyRepeat,
-    now: Duration,
-) {
-    backend.drain_input_into(events);
-    for &event in events.iter() {
-        match event {
-            InputEvent::Key { key, mods } => {
-                repeat.press(key, mods, now);
-                let bytes = encode_key_with_mods(key, mods, terminal.app_cursor_keys());
-                let _ = pty.write_all(&bytes);
-            }
-            InputEvent::KeyRelease { key } => repeat.release(key),
-            InputEvent::Mouse { kind, button, x, y } => {
-                let mode = terminal.mouse_mode();
-                if mode == MouseMode::Off {
-                    continue;
-                }
-                let send = match kind {
-                    MouseEventKind::Move => match mode {
-                        MouseMode::Motion => true,
-                        MouseMode::Drag => button != MouseButton::None,
-                        _ => false,
-                    },
-                    _ => true,
-                };
-                if !send {
-                    continue;
-                }
-                let mouse = MouseEvent::new(kind, button, x, y);
-                let bytes = encode_mouse(&mouse);
-                let _ = pty.write_all(&bytes);
-            }
-        }
-    }
-    while let Some((key, mods)) = repeat.next_due(now) {
-        let bytes = encode_key_with_mods(key, mods, terminal.app_cursor_keys());
-        let _ = pty.write_all(&bytes);
     }
 }
 
