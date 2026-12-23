@@ -21,7 +21,7 @@ pub enum FormatChoice {
 }
 
 /// Parsed command line options for a run of `rterm`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     pub backend: Backend,
     pub single_instance: bool,
@@ -29,12 +29,13 @@ pub struct Options {
     pub cols: u16,
     pub rows: u16,
     pub font: Option<PathBuf>,
+    pub font_px: Option<f32>,
     pub scale: Option<u32>,
     pub command: Vec<String>,
 }
 
 /// Top-level CLI action.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum CliAction {
     Run(Options),
     Help,
@@ -58,6 +59,7 @@ OPTIONS:
     --cols N              Grid columns (default: 88)
     --rows N              Grid rows (default: 22)
     --font PATH           Monospace font file
+    --font-px N           Base font size in logical pixels (default: 16)
     --scale N             Integer HiDPI scale factor
     -e CMD [ARGS...]      Command and arguments to run directly in the PTY
     -h, --help            Show this help
@@ -73,6 +75,7 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
     let mut cols = DEFAULT_COLS;
     let mut rows = DEFAULT_ROWS;
     let mut font = None;
+    let mut font_px = None;
     let mut scale = None;
     let mut command: Vec<String> = Vec::new();
 
@@ -140,6 +143,16 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
             _ if arg.starts_with("--font=") => {
                 font = Some(PathBuf::from(&arg["--font=".len()..]));
             }
+            "--font-px" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| "missing value for --font-px".to_string())?;
+                font_px = Some(parse_font_px(value)?);
+            }
+            _ if arg.starts_with("--font-px=") => {
+                font_px = Some(parse_font_px(&arg["--font-px=".len()..])?);
+            }
             "--scale" => {
                 i += 1;
                 let value = args
@@ -169,6 +182,7 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
         cols,
         rows,
         font,
+        font_px,
         scale,
         command,
     }))
@@ -202,6 +216,16 @@ fn parse_u16(value: &str, flag: &str) -> Result<u16, String> {
         .map_err(|_| format!("invalid value '{value}' for {flag}"))?;
     if parsed == 0 {
         return Err(format!("{flag} must be greater than zero"));
+    }
+    Ok(parsed)
+}
+
+fn parse_font_px(value: &str) -> Result<f32, String> {
+    let parsed: f32 = value
+        .parse()
+        .map_err(|_| format!("invalid value '{value}' for --font-px"))?;
+    if !parsed.is_finite() || parsed <= 0.0 {
+        return Err("--font-px must be a positive finite number".into());
     }
     Ok(parsed)
 }
@@ -304,6 +328,20 @@ mod tests {
     }
 
     #[test]
+    fn parses_font_px_in_both_forms() {
+        for form in [
+            args(&["--font-px", "11.5", "-e", "true"]),
+            args(&["--font-px=11.5", "-e", "true"]),
+        ] {
+            let action = parse_args(&form).unwrap();
+            let CliAction::Run(opts) = action else {
+                panic!("expected Run");
+            };
+            assert_eq!(opts.font_px, Some(11.5));
+        }
+    }
+
+    #[test]
     fn parses_format_choices() {
         for (value, expected) in [
             ("auto", FormatChoice::Auto),
@@ -341,6 +379,9 @@ mod tests {
         assert!(parse_args(&args(&["--cols", "0", "-e", "true"])).is_err());
         assert!(parse_args(&args(&["--rows", "abc", "-e", "true"])).is_err());
         assert!(parse_args(&args(&["--scale", "0", "-e", "true"])).is_err());
+        assert!(parse_args(&args(&["--font-px", "0", "-e", "true"])).is_err());
+        assert!(parse_args(&args(&["--font-px=-2", "-e", "true"])).is_err());
+        assert!(parse_args(&args(&["--font-px", "nan", "-e", "true"])).is_err());
         assert!(parse_args(&args(&["--bogus", "-e", "true"])).is_err());
         assert_eq!(parse_args(&args(&["--help"])).unwrap(), CliAction::Help);
         assert_eq!(

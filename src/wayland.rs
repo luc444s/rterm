@@ -210,6 +210,7 @@ pub struct Backend {
 impl Backend {
     pub fn connect(
         font: Option<&Path>,
+        font_px: Option<f32>,
         forced_scale: Option<u32>,
         cols: usize,
         rows: usize,
@@ -267,7 +268,7 @@ impl Backend {
         let scale = forced_scale
             .unwrap_or_else(|| state.detected_scale.max(1))
             .max(1);
-        let renderer = Renderer::load(font, scale)?;
+        let renderer = Renderer::load_with_font_px(font, scale, font_px)?;
 
         let surface = compositor.create_surface(&qh, ());
         let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());

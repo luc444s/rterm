@@ -246,3 +246,24 @@ fn renders_only_selected_rows_and_leaves_other_rows_untouched() {
     assert_ne!(pixels[0], 0xDEAD_BEEF);
     assert!(pixels[first_row..].iter().all(|&p| p == 0xDEAD_BEEF));
 }
+
+#[test]
+fn font_px_option_scales_cells_independently_of_hi_dpi_scale() {
+    let Ok(default) = Renderer::load(None, 1) else {
+        return;
+    };
+    let small = Renderer::load_with_font_px(None, 1, Some(11.0)).expect("load small font");
+    let (dw, dh) = default.cell_size();
+    let (sw, sh) = small.cell_size();
+    assert!(
+        sw < dw && sh < dh,
+        "11px cell {sw}x{sh} should be smaller than 16px {dw}x{dh}"
+    );
+
+    let doubled = Renderer::load_with_font_px(None, 2, Some(11.0)).expect("load scaled font");
+    let (dcw, dch) = doubled.cell_size();
+    assert_eq!((dcw, dch), (sw * 2, sh * 2));
+
+    assert!(Renderer::load_with_font_px(None, 1, Some(0.0)).is_err());
+    assert!(Renderer::load_with_font_px(None, 1, Some(f32::NAN)).is_err());
+}

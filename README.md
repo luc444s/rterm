@@ -65,7 +65,7 @@ target/debug/rterm --backend=auto --single-instance -e roxi -show drun
 
 Opciones: `--backend=auto|wayland|x11` (o `--backend wayland`),
 `--format=auto|rgb565|argb8888`, `--single-instance`, `-e CMD [ARGS...]`,
-`--cols N`, `--rows N`, `--font PATH`, `--scale N`, `--help`, `--version`.
+`--cols N`, `--rows N`, `--font PATH`, `--font-px N`, `--scale N`, `--help`, `--version`.
 Por defecto usa 88×22 celdas, `backend=auto` (prefiere Wayland si la sesión lo
 indica o existe `WAYLAND_DISPLAY`/`wayland-0`; si no, X11 con `DISPLAY`) y
 `--format=auto` (RGB565 si el compositor Wayland lo anuncia, si no ARGB8888;

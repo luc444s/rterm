@@ -77,6 +77,7 @@ fn connect_backend(options: &Options) -> Result<Box<dyn WindowBackend>, String> 
     let wayland = |options: &Options| -> Result<Box<dyn WindowBackend>, String> {
         crate::wayland::Backend::connect(
             options.font.as_deref(),
+            options.font_px,
             options.scale,
             options.cols as usize,
             options.rows as usize,
@@ -87,6 +88,7 @@ fn connect_backend(options: &Options) -> Result<Box<dyn WindowBackend>, String> 
     let x11 = |options: &Options| -> Result<Box<dyn WindowBackend>, String> {
         crate::x11::Backend::connect(
             options.font.as_deref(),
+            options.font_px,
             options.scale,
             options.cols as usize,
             options.rows as usize,

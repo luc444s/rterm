@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::path::Path;
 
-const BASE_FONT_PX: f32 = 16.0;
+pub const DEFAULT_FONT_PX: f32 = 16.0;
 
 const ANSI_16: [Rgb; 16] = [
     Rgb::new(0, 0, 0),
@@ -447,6 +447,7 @@ impl Drop for LoadedFont {
 pub struct Renderer {
     font: LoadedFont,
     scale: u32,
+    base_font_px: f32,
     font_px: f32,
     px_scale: PxScale,
     cell_w: usize,
@@ -459,21 +460,34 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn load(font_path: Option<&Path>, scale: u32) -> Result<Self, String> {
-        Self::with_font(LoadedFont::load(font_path)?, scale)
+        Self::load_with_font_px(font_path, scale, None)
+    }
+
+    pub fn load_with_font_px(
+        font_path: Option<&Path>,
+        scale: u32,
+        font_px: Option<f32>,
+    ) -> Result<Self, String> {
+        Self::with_font(LoadedFont::load(font_path)?, scale, font_px)
     }
 
     pub fn from_bytes(bytes: Vec<u8>, scale: u32) -> Result<Self, String> {
-        Self::with_font(LoadedFont::from_bytes(bytes)?, scale)
+        Self::with_font(LoadedFont::from_bytes(bytes)?, scale, None)
     }
 
-    fn with_font(font: LoadedFont, scale: u32) -> Result<Self, String> {
+    fn with_font(font: LoadedFont, scale: u32, font_px: Option<f32>) -> Result<Self, String> {
         let scale = scale.max(1);
-        let base = base_metrics(font.font());
-        let font_px = BASE_FONT_PX * scale as f32;
+        let base_font_px = font_px.unwrap_or(DEFAULT_FONT_PX);
+        if !base_font_px.is_finite() || base_font_px <= 0.0 {
+            return Err("font size must be a positive finite number".into());
+        }
+        let base = base_metrics(font.font(), base_font_px);
+        let font_px = base_font_px * scale as f32;
         let px_scale = em_to_px_scale(font.font(), font_px);
         let mut renderer = Self {
             font,
             scale,
+            base_font_px,
             font_px,
             px_scale,
             cell_w: base.0 * scale as usize,
@@ -502,7 +516,7 @@ impl Renderer {
             return;
         }
         self.scale = scale;
-        self.font_px = BASE_FONT_PX * scale as f32;
+        self.font_px = self.base_font_px * scale as f32;
         self.px_scale = em_to_px_scale(self.font.font(), self.font_px);
         self.recompute_metrics();
     }
@@ -751,8 +765,8 @@ fn rasterize_glyph(font: &FontRef<'_>, ch: char, scale: PxScale) -> Glyph {
     }
 }
 
-fn base_metrics(font: &FontRef<'_>) -> (usize, usize, i32) {
-    let px_scale = em_to_px_scale(font, BASE_FONT_PX);
+fn base_metrics(font: &FontRef<'_>, base_font_px: f32) -> (usize, usize, i32) {
+    let px_scale = em_to_px_scale(font, base_font_px);
     let scaled = font.as_scaled(px_scale);
     let advance = scaled
         .h_advance(font.glyph_id('M'))

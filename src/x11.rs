@@ -177,6 +177,7 @@ pub struct Backend {
 impl Backend {
     pub fn connect(
         font: Option<&Path>,
+        font_px: Option<f32>,
         forced_scale: Option<u32>,
         cols: usize,
         rows: usize,
@@ -207,7 +208,7 @@ impl Backend {
         }
 
         let scale = forced_scale.unwrap_or(1).max(1);
-        let renderer = Renderer::load(font, scale)?;
+        let renderer = Renderer::load_with_font_px(font, scale, font_px)?;
         let (width, height) = renderer.buffer_size(cols, rows);
         if width > u16::MAX as usize || height > u16::MAX as usize {
             return Err("X11 window exceeds 65535 pixels".to_string());
