@@ -8,7 +8,7 @@ use crate::grid::{Cell, Grid};
 use crate::input::{InputEvent, Key, Modifiers};
 use crate::mouse::{MouseButton, MouseEventKind};
 use crate::render::Renderer;
-use crate::window_layout::grid_for_surface;
+use crate::window_layout::{grid_for_surface, title, wm_class};
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::path::Path;
@@ -303,7 +303,7 @@ impl Backend {
         )
         .map_err(|err| format!("X11 create_gc failed: {err}"))?;
 
-        set_window_properties(&conn, window)?;
+        set_window_properties(&conn, window, normal_window)?;
         conn.map_window(window)
             .map_err(|err| format!("X11 map_window failed: {err}"))?;
         if !normal_window {
@@ -651,13 +651,17 @@ impl Drop for Backend {
     }
 }
 
-fn set_window_properties(conn: &RustConnection, window: xproto::Window) -> Result<(), String> {
+fn set_window_properties(
+    conn: &RustConnection,
+    window: xproto::Window,
+    normal_window: bool,
+) -> Result<(), String> {
     conn.change_property8(
         PropMode::REPLACE,
         window,
         AtomEnum::WM_NAME,
         AtomEnum::STRING,
-        b"Roxi",
+        title(normal_window).as_bytes(),
     )
     .map_err(|err| format!("X11 WM_NAME failed: {err}"))?;
     conn.change_property8(
@@ -665,7 +669,7 @@ fn set_window_properties(conn: &RustConnection, window: xproto::Window) -> Resul
         window,
         AtomEnum::WM_CLASS,
         AtomEnum::STRING,
-        b"roxi\0roxi\0",
+        wm_class(normal_window),
     )
     .map_err(|err| format!("X11 WM_CLASS failed: {err}"))?;
     let net_wm_name = conn
@@ -680,8 +684,14 @@ fn set_window_properties(conn: &RustConnection, window: xproto::Window) -> Resul
         .reply()
         .map_err(|err| format!("X11 intern_atom reply failed: {err}"))?
         .atom;
-    conn.change_property8(PropMode::REPLACE, window, net_wm_name, utf8_string, b"Roxi")
-        .map_err(|err| format!("X11 _NET_WM_NAME failed: {err}"))?;
+    conn.change_property8(
+        PropMode::REPLACE,
+        window,
+        net_wm_name,
+        utf8_string,
+        title(normal_window).as_bytes(),
+    )
+    .map_err(|err| format!("X11 _NET_WM_NAME failed: {err}"))?;
     let wm_protocols = conn
         .intern_atom(false, b"WM_PROTOCOLS")
         .map_err(|err| format!("X11 intern_atom failed: {err}"))?

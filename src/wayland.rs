@@ -10,7 +10,7 @@ use crate::grid::{Cell, Grid};
 pub use crate::input::InputEvent;
 use crate::render::Renderer;
 use crate::wayland_input::{Geometry, InputState};
-use crate::window_layout::{CSD_TITLEBAR_H, grid_for_surface, surface_size};
+use crate::window_layout::{CSD_TITLEBAR_H, app_id, grid_for_surface, surface_size, title};
 use std::env;
 use std::ffi::CString;
 use std::io;
@@ -28,8 +28,6 @@ use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
-
-const TITLEBAR_TITLE: &str = "Roxi";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BufferFormat {
@@ -290,8 +288,8 @@ impl Backend {
         let surface = compositor.create_surface(&qh, ());
         let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
         let xdg_toplevel = xdg_surface.get_toplevel(&qh, ());
-        xdg_toplevel.set_title("Roxi".into());
-        xdg_toplevel.set_app_id("roxi".into());
+        xdg_toplevel.set_title(title(normal_window).into());
+        xdg_toplevel.set_app_id(app_id(normal_window).into());
         if let Some(manager) = &state.decoration_manager {
             let decoration = manager.get_toplevel_decoration(&xdg_toplevel, &qh, ());
             decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ServerSide);
@@ -313,7 +311,7 @@ impl Backend {
         let token_proxy = state.activation.as_ref().map(|activation| {
             let token = activation.get_activation_token(&qh, ());
             token.set_surface(&surface);
-            token.set_app_id("roxi".to_owned());
+            token.set_app_id(app_id(normal_window).to_owned());
             token.commit();
             token
         });
@@ -570,7 +568,7 @@ impl Backend {
                             &mut pixels[..width * title_h_px],
                             width,
                             title_h_px,
-                            TITLEBAR_TITLE,
+                            title(self.normal_window),
                         );
                     }
                     self.renderer.render_pixels_argb_rows(
@@ -593,7 +591,7 @@ impl Backend {
                             &mut pixels[..width * title_h_px],
                             width,
                             title_h_px,
-                            TITLEBAR_TITLE,
+                            title(self.normal_window),
                         );
                     }
                     self.renderer.render_pixels_565(

@@ -29,3 +29,13 @@ fn partial_cells_are_floored_and_tiny_sizes_stay_at_least_one_cell() {
         "height smaller than the title bar still yields one row"
     );
 }
+
+#[test]
+fn normal_window_uses_own_identity_not_launcher_roxi() {
+    assert_eq!(rterm::window_layout::app_id(true), "rterm");
+    assert_eq!(rterm::window_layout::title(true), "rterm");
+    assert_eq!(rterm::window_layout::wm_class(true), b"rterm\0rterm\0");
+    assert_eq!(rterm::window_layout::app_id(false), "roxi");
+    assert_eq!(rterm::window_layout::title(false), "Roxi");
+    assert_eq!(rterm::window_layout::wm_class(false), b"roxi\0roxi\0");
+}

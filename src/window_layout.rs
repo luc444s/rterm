@@ -11,6 +11,28 @@ pub const CSD_TITLEBAR_H: usize = 28;
 pub const NORMAL_COLS: u16 = 120;
 pub const NORMAL_ROWS: u16 = 35;
 
+/// Window identity for overlay (launcher) and normal (`-f`) windows.
+///
+/// Normal windows must not inherit the `roxi` identity: compositor rules
+/// (e.g. Forge's float override) and helper extensions keyed on the launcher
+/// class/title would otherwise force it floating/always-on-top instead of
+/// letting the tiling manager manage it.
+pub fn app_id(normal_window: bool) -> &'static str {
+    if normal_window { "rterm" } else { "roxi" }
+}
+
+pub fn title(normal_window: bool) -> &'static str {
+    if normal_window { "rterm" } else { "Roxi" }
+}
+
+pub fn wm_class(normal_window: bool) -> &'static [u8] {
+    if normal_window {
+        b"rterm\0rterm\0"
+    } else {
+        b"roxi\0roxi\0"
+    }
+}
+
 /// Grid used at startup. Normal windows ignore `--cols`/`--rows`; the final
 /// size is driven by the compositor/WM configure events.
 pub fn initial_grid(normal_window: bool, cols: u16, rows: u16) -> (u16, u16) {
