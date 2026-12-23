@@ -5,20 +5,21 @@
 //! mapped to terminal cells; both are emitted as [`InputEvent`]s for the host
 //! to encode with `rterm::input` / `rterm::mouse`.
 
+use crate::buffer_format::BufferFormat;
 use crate::cli::FormatChoice;
 use crate::csd::{Csd, configure_states_tiled, draw_corner_close_565, draw_corner_close_argb};
 use crate::damage::collect_dirty_rows;
 use crate::grid::{Cell, Grid};
 pub use crate::input::InputEvent;
+use crate::padding::{fill_padding_565, fill_padding_argb};
 use crate::render::Renderer;
+use crate::wayland_connect::connect_wayland;
 use crate::wayland_input::{Geometry, InputState};
 use crate::window_layout::{app_id, grid_for_surface, surface_size, title};
-use std::env;
 use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr;
 use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
@@ -30,28 +31,6 @@ use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BufferFormat {
-    Argb8888,
-    Rgb565,
-}
-
-impl BufferFormat {
-    const fn bytes_per_pixel(self) -> usize {
-        match self {
-            Self::Argb8888 => 4,
-            Self::Rgb565 => 2,
-        }
-    }
-
-    const fn wayland(self) -> wl_shm::Format {
-        match self {
-            Self::Argb8888 => wl_shm::Format::Argb8888,
-            Self::Rgb565 => wl_shm::Format::Rgb565,
-        }
-    }
-}
 
 struct ShmBuffer {
     buffer: wl_buffer::WlBuffer,
@@ -215,6 +194,7 @@ pub struct Backend {
     rows: usize,
     format: BufferFormat,
     csd: Csd,
+    surface_logical: Option<(usize, usize)>,
     pending_resize: Option<(u16, u16)>,
     previous_cells: Vec<Cell>,
     previous_cursor: (usize, usize),
@@ -349,6 +329,7 @@ impl Backend {
             rows,
             format,
             csd,
+            surface_logical: None,
             pending_resize: None,
             previous_cells: Vec::new(),
             previous_cursor: (0, 0),
@@ -383,6 +364,9 @@ impl Backend {
         };
         let width = width.max(0) as usize;
         let height = height.max(0) as usize;
+        if width == 0 || height == 0 {
+            return;
+        }
         let (cell_w, cell_h) = self.renderer.logical_cell_size();
         let expected = surface_size(self.cols, self.rows, cell_w, cell_h, self.csd.titlebar_h());
         let tiled_changed = self
@@ -390,7 +374,9 @@ impl Backend {
             .on_configure(width, height, self.state.tiled, expected);
         let titlebar_h = self.csd.titlebar_h();
         let (cols, rows) = grid_for_surface(width, height, cell_w, cell_h, titlebar_h);
-        if !tiled_changed && cols == self.cols && rows == self.rows {
+        let target_changed = self.surface_logical != Some((width, height));
+        self.surface_logical = Some((width, height));
+        if !tiled_changed && !target_changed && cols == self.cols && rows == self.rows {
             return;
         }
         self.cols = cols;
@@ -401,8 +387,7 @@ impl Backend {
         geometry.titlebar_h = titlebar_h;
         geometry.close_corner = self.csd.corner_close();
         if let Some(surface) = &self.state.xdg_surface {
-            let (win_w, win_h) = surface_size(cols, rows, cell_w, cell_h, titlebar_h);
-            surface.set_window_geometry(0, 0, win_w as i32, win_h as i32);
+            surface.set_window_geometry(0, 0, width as i32, height as i32);
         }
         self.pending_resize = Some((cols as u16, rows as u16));
         self.state.redraw = true;
@@ -417,6 +402,10 @@ impl Backend {
     }
 
     fn total_buffer_size(&self) -> (usize, usize) {
+        if let Some((width, height)) = self.surface_logical {
+            let scale = self.renderer.scale() as usize;
+            return (width * scale, height * scale);
+        }
         let (width, height) = self.renderer.buffer_size(self.cols, self.rows);
         (width, height + self.titlebar_px())
     }
@@ -551,6 +540,9 @@ impl Backend {
         let rows = std::mem::take(&mut self.dirty_rows);
         let scale = self.renderer.scale();
         let title_h_px = self.titlebar_px();
+        let (cell_w_px, cell_h_px) = self.renderer.cell_size();
+        let content_w = grid.cols() * cell_w_px;
+        let content_h = title_h_px + grid.rows() * cell_h_px;
         let render_result = {
             let Some(buffer) = self.state.buffer.as_mut() else {
                 self.dirty_rows = rows;
@@ -584,6 +576,10 @@ impl Backend {
                         grid_height,
                         Some(&rows),
                     );
+                    fill_padding_argb(
+                        pixels, width, height, title_h_px, content_w, content_h, grid, cell_w_px,
+                        cell_h_px,
+                    );
                     if self.csd.corner_close() {
                         draw_corner_close_argb(pixels, width, height, scale);
                     }
@@ -609,6 +605,10 @@ impl Backend {
                         width,
                         grid_height,
                         Some(&rows),
+                    );
+                    fill_padding_565(
+                        pixels, width, height, title_h_px, content_w, content_h, grid, cell_w_px,
+                        cell_h_px,
                     );
                     if self.csd.corner_close() {
                         draw_corner_close_565(pixels, width, height, scale);
@@ -636,31 +636,38 @@ impl Backend {
             .surface
             .clone()
             .ok_or_else(|| "Wayland surface not initialized".to_string())?;
-        let scale = self.renderer.scale() as i32;
-        let (logical_w, logical_h) = self.renderer.logical_cell_size();
+        let scale_i = scale as usize;
+        let (buf_w, buf_h) = self.total_buffer_size();
+        let logical_w = (buf_w / scale_i.max(1)) as i32;
+        let logical_h_total = (buf_h / scale_i.max(1)) as i32;
+        let (_, logical_cell_h) = self.renderer.logical_cell_size();
         let title_h = self.titlebar_logical_h();
-        let damage_w = (self.cols * logical_w) as i32;
         if surface.version() >= 3 {
-            surface.set_buffer_scale(scale);
+            surface.set_buffer_scale(scale as i32);
         }
         surface.attach(Some(&wl_buffer), 0, 0);
-        if full_redraw && title_h > 0 {
-            surface.damage(0, 0, damage_w, title_h as i32);
-        }
-        let mut index = 0;
-        while index < rows.len() {
-            let first = rows[index];
-            let mut last = first + 1;
-            while index + (last - first) < rows.len() && rows[index + (last - first)] == last {
-                last += 1;
+        if full_redraw {
+            surface.damage(0, 0, logical_w, logical_h_total);
+        } else {
+            let mut index = 0;
+            while index < rows.len() {
+                let first = rows[index];
+                let mut last = first + 1;
+                while index + (last - first) < rows.len() && rows[index + (last - first)] == last {
+                    last += 1;
+                }
+                surface.damage(
+                    0,
+                    (title_h + first * logical_cell_h) as i32,
+                    logical_w,
+                    ((last - first) * logical_cell_h) as i32,
+                );
+                index += last - first;
             }
-            surface.damage(
-                0,
-                (title_h + first * logical_h) as i32,
-                damage_w,
-                ((last - first) * logical_h) as i32,
-            );
-            index += last - first;
+            let bottom = (title_h + grid.rows() * logical_cell_h) as i32;
+            if rows.contains(&grid.rows().saturating_sub(1)) && bottom < logical_h_total {
+                surface.damage(0, bottom, logical_w, logical_h_total - bottom);
+            }
         }
         surface.commit();
         if !self.activated {
@@ -677,28 +684,6 @@ impl Backend {
         self.has_previous = true;
         self.dirty_rows = rows;
         Ok(true)
-    }
-}
-
-fn connect_wayland() -> Result<Connection, String> {
-    match Connection::connect_to_env() {
-        Ok(connection) => Ok(connection),
-        Err(first_error) => {
-            if env::var_os("WAYLAND_DISPLAY").is_none() && env::var_os("WAYLAND_SOCKET").is_none() {
-                if let Some(runtime_dir) = env::var_os("XDG_RUNTIME_DIR") {
-                    let path = PathBuf::from(runtime_dir).join("wayland-0");
-                    if path.exists() {
-                        let stream = UnixStream::connect(&path).map_err(|err| {
-                            format!("failed to connect to {}: {err}", path.display())
-                        })?;
-                        return Connection::from_socket(stream).map_err(|err| {
-                            format!("failed to initialize Wayland connection: {err}")
-                        });
-                    }
-                }
-            }
-            Err(format!("failed to connect to Wayland: {first_error}"))
-        }
     }
 }
 

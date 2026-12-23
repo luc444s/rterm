@@ -19,6 +19,7 @@
 //! * [`host`]: event loop multiplexing the PTY, Wayland and signals.
 //! * [`cli`]: command line parsing for the `rterm` binary.
 
+mod buffer_format;
 pub mod cli;
 mod csd;
 mod damage;
@@ -28,11 +29,13 @@ pub mod host;
 pub mod input;
 pub mod lock;
 pub mod mouse;
+mod padding;
 pub mod pty;
 pub mod render;
 pub mod repeat;
 pub mod vt;
 pub mod wayland;
+mod wayland_connect;
 mod wayland_input;
 pub mod window;
 pub mod window_layout;
