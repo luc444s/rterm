@@ -30,6 +30,7 @@ pub struct Options {
     pub rows: u16,
     pub font: Option<PathBuf>,
     pub font_px: Option<f32>,
+    pub key_repeat: u32,
     pub scale: Option<u32>,
     pub command: Vec<String>,
 }
@@ -60,6 +61,7 @@ OPTIONS:
     --rows N              Grid rows (default: 22)
     --font PATH           Monospace font file
     --font-px N           Base font size in logical pixels (default: 16)
+    --key-repeat N        Key repeat rate in events/sec, 0 disables (default: 25)
     --scale N             Integer HiDPI scale factor
     -e CMD [ARGS...]      Command and arguments to run directly in the PTY
     -h, --help            Show this help
@@ -76,6 +78,7 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
     let mut rows = DEFAULT_ROWS;
     let mut font = None;
     let mut font_px = None;
+    let mut key_repeat = crate::repeat::DEFAULT_KEY_REPEAT;
     let mut scale = None;
     let mut command: Vec<String> = Vec::new();
 
@@ -153,6 +156,16 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
             _ if arg.starts_with("--font-px=") => {
                 font_px = Some(parse_font_px(&arg["--font-px=".len()..])?);
             }
+            "--key-repeat" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| "missing value for --key-repeat".to_string())?;
+                key_repeat = parse_key_repeat(value)?;
+            }
+            _ if arg.starts_with("--key-repeat=") => {
+                key_repeat = parse_key_repeat(&arg["--key-repeat=".len()..])?;
+            }
             "--scale" => {
                 i += 1;
                 let value = args
@@ -183,6 +196,7 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
         rows,
         font,
         font_px,
+        key_repeat,
         scale,
         command,
     }))
@@ -228,6 +242,12 @@ fn parse_font_px(value: &str) -> Result<f32, String> {
         return Err("--font-px must be a positive finite number".into());
     }
     Ok(parsed)
+}
+
+fn parse_key_repeat(value: &str) -> Result<u32, String> {
+    value
+        .parse()
+        .map_err(|_| format!("invalid value '{value}' for --key-repeat"))
 }
 
 fn parse_scale(value: &str) -> Result<u32, String> {
@@ -285,6 +305,7 @@ mod tests {
         assert_eq!(opts.format, FormatChoice::Auto);
         assert_eq!(opts.cols, 88);
         assert_eq!(opts.rows, 22);
+        assert_eq!(opts.key_repeat, crate::repeat::DEFAULT_KEY_REPEAT);
         assert_eq!(opts.command, vec!["roxi", "-show", "drun"]);
     }
 
@@ -339,6 +360,22 @@ mod tests {
             };
             assert_eq!(opts.font_px, Some(11.5));
         }
+    }
+
+    #[test]
+    fn parses_key_repeat_in_both_forms_and_allows_zero() {
+        for (form, expected) in [
+            (args(&["--key-repeat", "40", "-e", "true"]), 40),
+            (args(&["--key-repeat=0", "-e", "true"]), 0),
+        ] {
+            let action = parse_args(&form).unwrap();
+            let CliAction::Run(opts) = action else {
+                panic!("expected Run");
+            };
+            assert_eq!(opts.key_repeat, expected);
+        }
+        assert!(parse_args(&args(&["--key-repeat", "fast", "-e", "true"])).is_err());
+        assert!(parse_args(&args(&["--key-repeat", "-1", "-e", "true"])).is_err());
     }
 
     #[test]

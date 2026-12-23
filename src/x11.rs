@@ -8,6 +8,7 @@ use crate::grid::{Cell, Grid};
 use crate::input::{InputEvent, Key, Modifiers};
 use crate::mouse::{MouseButton, MouseEventKind};
 use crate::render::Renderer;
+use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::ptr;
@@ -15,12 +16,32 @@ use x11rb::CURRENT_TIME;
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event;
 use x11rb::protocol::shm::{self, ConnectionExt as _};
+use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     self, AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux,
     EventMask, ImageFormat, InputFocus, KeyButMask, PropMode, StackMode, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
+
+/// Ask the X server to stop synthesizing release/press pairs for repeating
+/// keys. `rterm` repeats keys in the host so both backends share timing and
+/// `--key-repeat 0` can disable repeat without changing global X settings.
+fn enable_detectable_auto_repeat(conn: &RustConnection) {
+    let Ok(use_ext) = conn.xkb_use_extension(1, 0) else {
+        return;
+    };
+    if use_ext.reply().is_err() {
+        return;
+    }
+    let flag = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
+    let none = xkb::BoolCtrl::from(0u32);
+    if let Ok(cookie) =
+        conn.xkb_per_client_flags(xkb::ID::USE_CORE_KBD.into(), flag, flag, none, none, none)
+    {
+        let _ = cookie.reply();
+    }
+}
 
 struct KeyMap {
     min_keycode: u8,
@@ -164,6 +185,7 @@ pub struct Backend {
     rows: usize,
     buffer: PixelBuffer,
     keymap: KeyMap,
+    pressed_keys: HashMap<u8, Key>,
     pending_input: Vec<InputEvent>,
     previous_cells: Vec<Cell>,
     previous_cursor: (usize, usize),
@@ -188,6 +210,7 @@ impl Backend {
         }
         let (conn, screen_num) =
             x11rb::connect(None).map_err(|err| format!("failed to connect to X11: {err}"))?;
+        enable_detectable_auto_repeat(&conn);
 
         let (root, depth, screen_width, screen_height, min_keycode) = {
             let setup = conn.setup();
@@ -286,6 +309,7 @@ impl Backend {
             rows,
             buffer,
             keymap,
+            pressed_keys: HashMap::new(),
             pending_input: Vec::with_capacity(16),
             previous_cells: Vec::new(),
             previous_cursor: (0, 0),
@@ -358,11 +382,24 @@ impl Backend {
             Event::KeyPress(event) => {
                 if event.event == self.window {
                     if let Some((key, mods)) = self.keymap.lookup(event.detail, event.state) {
+                        self.pressed_keys.insert(event.detail, key);
                         self.pending_input.push(InputEvent::Key { key, mods });
                     }
                 }
             }
-            Event::KeyRelease(_) | Event::FocusIn(_) | Event::FocusOut(_) => {}
+            Event::KeyRelease(event) => {
+                if event.event == self.window {
+                    if let Some(key) = self.pressed_keys.remove(&event.detail) {
+                        self.pending_input.push(InputEvent::KeyRelease { key });
+                    }
+                }
+            }
+            Event::FocusOut(_) => {
+                for (_, key) in self.pressed_keys.drain() {
+                    self.pending_input.push(InputEvent::KeyRelease { key });
+                }
+            }
+            Event::FocusIn(_) => {}
             Event::ButtonPress(event) => {
                 if event.event != self.window {
                     return;

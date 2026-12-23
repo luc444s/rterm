@@ -4,11 +4,12 @@ use crate::cli::{Backend as BackendChoice, Options};
 use crate::input::{InputEvent, encode_key_with_mods};
 use crate::mouse::{MouseButton, MouseEvent, MouseEventKind, encode_mouse};
 use crate::pty::Pty;
+use crate::repeat::KeyRepeat;
 use crate::vt::{MouseMode, Terminal};
 use crate::window::WindowBackend;
 use std::io;
 use std::mem::MaybeUninit;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub fn run(options: &Options) -> Result<(), String> {
     let _instance_lock = if options.single_instance {
@@ -38,15 +39,18 @@ pub fn run(options: &Options) -> Result<(), String> {
     };
 
     let mut terminal = Terminal::new(options.cols as usize, options.rows as usize);
-    let mut dirty = true;
-    let mut input_events = Vec::with_capacity(16);
+    let mut state = LoopState {
+        dirty: true,
+        input_events: Vec::with_capacity(16),
+        repeat: KeyRepeat::new(options.key_repeat),
+        started: Instant::now(),
+    };
     let result = event_loop(
         &mut pty,
         &mut terminal,
         backend.as_mut(),
-        &mut dirty,
         &signals,
-        &mut input_events,
+        &mut state,
     );
     terminate_child(&mut pty);
     result
@@ -125,20 +129,33 @@ fn connect_backend(options: &Options) -> Result<Box<dyn WindowBackend>, String> 
     }
 }
 
+struct LoopState {
+    dirty: bool,
+    input_events: Vec<InputEvent>,
+    repeat: KeyRepeat,
+    started: Instant,
+}
+
 fn event_loop(
     pty: &mut Pty,
     terminal: &mut Terminal,
     backend: &mut dyn WindowBackend,
-    dirty: &mut bool,
     signals: &Signals,
-    input_events: &mut Vec<InputEvent>,
+    state: &mut LoopState,
 ) -> Result<(), String> {
     loop {
         backend.dispatch_pending()?;
         if backend.should_close() {
             return Ok(());
         }
-        forward_input(backend, terminal, pty, input_events);
+        forward_input(
+            backend,
+            terminal,
+            pty,
+            &mut state.input_events,
+            &mut state.repeat,
+            state.started.elapsed(),
+        );
 
         if let Some(status) = pty
             .try_wait()
@@ -148,10 +165,10 @@ fn event_loop(
             return Ok(());
         }
 
-        if *dirty || backend.take_redraw() {
+        if state.dirty || backend.take_redraw() {
             if backend.is_configured() {
                 if backend.present(terminal.grid(), terminal.cursor_visible())? {
-                    *dirty = false;
+                    state.dirty = false;
                 } else {
                     backend.request_redraw();
                 }
@@ -180,7 +197,20 @@ fn event_loop(
             },
         ];
 
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+        let timeout = state
+            .repeat
+            .timeout(state.started.elapsed())
+            .map(|wait| {
+                let millis = wait.as_millis() as i64;
+                let rounded = if wait.subsec_nanos() % 1_000_000 == 0 {
+                    millis
+                } else {
+                    millis + 1
+                };
+                rounded.clamp(0, i32::MAX as i64) as libc::c_int
+            })
+            .unwrap_or(-1);
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
         if rc < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
@@ -204,7 +234,7 @@ fn event_loop(
                 Ok(0) => return Ok(()),
                 Ok(n) => {
                     terminal.feed(&buf[..n]);
-                    *dirty = true;
+                    state.dirty = true;
                 }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 Err(err) => return Err(format!("PTY read failed: {err}")),
@@ -218,14 +248,18 @@ fn forward_input(
     terminal: &Terminal,
     pty: &mut Pty,
     events: &mut Vec<InputEvent>,
+    repeat: &mut KeyRepeat,
+    now: Duration,
 ) {
     backend.drain_input_into(events);
     for &event in events.iter() {
         match event {
             InputEvent::Key { key, mods } => {
+                repeat.press(key, mods, now);
                 let bytes = encode_key_with_mods(key, mods, terminal.app_cursor_keys());
                 let _ = pty.write_all(&bytes);
             }
+            InputEvent::KeyRelease { key } => repeat.release(key),
             InputEvent::Mouse { kind, button, x, y } => {
                 let mode = terminal.mouse_mode();
                 if mode == MouseMode::Off {
@@ -247,6 +281,10 @@ fn forward_input(
                 let _ = pty.write_all(&bytes);
             }
         }
+    }
+    while let Some((key, mods)) = repeat.next_due(now) {
+        let bytes = encode_key_with_mods(key, mods, terminal.app_cursor_keys());
+        let _ = pty.write_all(&bytes);
     }
 }
 

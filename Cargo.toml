@@ -19,4 +19,4 @@ vte = "0.15"
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.12", features = ["client", "staging"] }
 xkbcommon = "0.9.0"
-x11rb = { version = "0.13.2", features = ["shm"] }
+x11rb = { version = "0.13.2", features = ["shm", "xkb"] }

@@ -28,6 +28,7 @@ pub mod lock;
 pub mod mouse;
 pub mod pty;
 pub mod render;
+pub mod repeat;
 pub mod vt;
 pub mod wayland;
 mod wayland_input;

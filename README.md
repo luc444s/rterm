@@ -65,7 +65,8 @@ target/debug/rterm --backend=auto --single-instance -e roxi -show drun
 
 Opciones: `--backend=auto|wayland|x11` (o `--backend wayland`),
 `--format=auto|rgb565|argb8888`, `--single-instance`, `-e CMD [ARGS...]`,
-`--cols N`, `--rows N`, `--font PATH`, `--font-px N`, `--scale N`, `--help`, `--version`.
+`--cols N`, `--rows N`, `--font PATH`, `--font-px N`, `--key-repeat N`,
+`--scale N`, `--help`, `--version`.
 Por defecto usa 88×22 celdas, `backend=auto` (prefiere Wayland si la sesión lo
 indica o existe `WAYLAND_DISPLAY`/`wayland-0`; si no, X11 con `DISPLAY`) y
 `--format=auto` (RGB565 si el compositor Wayland lo anuncia, si no ARGB8888;
@@ -75,7 +76,10 @@ en X11 es error. La falta de `-e` devuelve error con código distinto de cero.
 `--single-instance` mantiene una sola ventana por sesión: si ya hay una abierta
 (en cualquier escritorio), la cierra (SIGTERM y liberación del lock) y abre una
 nueva ventana en el escritorio actual, de modo que `Super+D` siempre aparece en
-el escritorio donde se pulsa.
+el escritorio donde se pulsa. `--key-repeat N` fija la tasa de repetición de
+teclas en eventos por segundo (por defecto 25; `0` la desactiva) tras 500 ms
+iniciales; `rterm` sintetiza la repetición en el host para Wayland y pide
+auto-repeat detectable al servidor en X11.
 
 ## Dependencias
 

@@ -270,6 +270,9 @@ pub enum InputEvent {
         key: Key,
         mods: Modifiers,
     },
+    KeyRelease {
+        key: Key,
+    },
     Mouse {
         kind: MouseEventKind,
         button: MouseButton,

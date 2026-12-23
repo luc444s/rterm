@@ -3,6 +3,7 @@
 use crate::input::{InputEvent, Key, Modifiers};
 use crate::mouse::{MouseButton, MouseEventKind};
 use crate::wayland::State;
+use std::collections::HashMap;
 use wayland_client::protocol::{wl_keyboard, wl_pointer};
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
 use xkbcommon::xkb::{self, keysyms as ks};
@@ -25,6 +26,7 @@ pub(crate) struct InputState {
     pub(crate) geometry: Geometry,
     xkb: Option<Xkb>,
     pub(crate) pending_input: Vec<InputEvent>,
+    pressed_keys: HashMap<u32, Key>,
     pointer_pos: (f64, f64),
     pointer_focus: bool,
     pointer_button: Option<MouseButton>,
@@ -41,6 +43,7 @@ impl InputState {
             },
             xkb: None,
             pending_input: Vec::with_capacity(16),
+            pressed_keys: HashMap::new(),
             pointer_pos: (0.0, 0.0),
             pointer_focus: false,
             pointer_button: None,
@@ -54,6 +57,18 @@ impl InputState {
         let col = col.min(self.geometry.cols.saturating_sub(1)) as u16 + 1;
         let row = row.min(self.geometry.rows.saturating_sub(1)) as u16 + 1;
         (col, row)
+    }
+
+    fn release_key(&mut self, raw_key: u32) {
+        if let Some(key) = self.pressed_keys.remove(&raw_key) {
+            self.pending_input.push(InputEvent::KeyRelease { key });
+        }
+    }
+
+    fn release_all_keys(&mut self) {
+        for (_, key) in self.pressed_keys.drain() {
+            self.pending_input.push(InputEvent::KeyRelease { key });
+        }
     }
 
     fn emit_mouse(&mut self, kind: MouseEventKind, button: MouseButton) {
@@ -153,6 +168,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
     ) {
         match event {
             wl_keyboard::Event::Keymap { format, fd, size } => {
+                state.input.release_all_keys();
                 if format != WEnum::Value(wl_keyboard::KeymapFormat::XkbV1) {
                     return;
                 }
@@ -187,43 +203,54 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                         .update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
                 }
             }
+            wl_keyboard::Event::Leave { .. } => {
+                state.input.release_all_keys();
+            }
             wl_keyboard::Event::Key {
                 key,
                 state: key_state,
                 ..
             } => {
-                let Some(xkb) = state.input.xkb.as_mut() else {
-                    return;
-                };
-                let keycode = xkb::Keycode::new(key + 8);
                 let WEnum::Value(direction) = key_state else {
                     return;
                 };
                 let pressed = direction == wl_keyboard::KeyState::Pressed;
-                let dir = if pressed {
-                    xkb::KeyDirection::Down
-                } else {
-                    xkb::KeyDirection::Up
+                let mapped = {
+                    let Some(xkb) = state.input.xkb.as_mut() else {
+                        return;
+                    };
+                    let keycode = xkb::Keycode::new(key + 8);
+                    let dir = if pressed {
+                        xkb::KeyDirection::Down
+                    } else {
+                        xkb::KeyDirection::Up
+                    };
+                    let _ = xkb.state.update_key(keycode, dir);
+                    if !pressed {
+                        None
+                    } else {
+                        let mods = Modifiers::new(
+                            xkb.state
+                                .mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_EFFECTIVE),
+                            xkb.state
+                                .mod_name_is_active(xkb::MOD_NAME_ALT, xkb::STATE_MODS_EFFECTIVE),
+                            xkb.state
+                                .mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE),
+                        );
+                        let sym = xkb.state.key_get_one_sym(keycode);
+                        map_keysym(sym.raw(), &xkb.state, keycode, mods).map(|key| (key, mods))
+                    }
                 };
-                let _ = xkb.state.update_key(keycode, dir);
-                if !pressed {
-                    return;
-                }
-                let mods = Modifiers::new(
-                    xkb.state
-                        .mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_EFFECTIVE),
-                    xkb.state
-                        .mod_name_is_active(xkb::MOD_NAME_ALT, xkb::STATE_MODS_EFFECTIVE),
-                    xkb.state
-                        .mod_name_is_active(xkb::MOD_NAME_SHIFT, xkb::STATE_MODS_EFFECTIVE),
-                );
-                let sym = xkb.state.key_get_one_sym(keycode);
-                let mapped = map_keysym(sym.raw(), &xkb.state, keycode, mods);
-                if let Some(key) = mapped {
-                    state
-                        .input
-                        .pending_input
-                        .push(InputEvent::Key { key, mods });
+                if pressed {
+                    if let Some((logical, mods)) = mapped {
+                        state.input.pressed_keys.insert(key, logical);
+                        state
+                            .input
+                            .pending_input
+                            .push(InputEvent::Key { key: logical, mods });
+                    }
+                } else {
+                    state.input.release_key(key);
                 }
             }
             _ => {}
