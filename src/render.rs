@@ -601,6 +601,125 @@ impl Renderer {
         self.render_rows::<Rgb565>(grid, cursor_visible, pixels, width, height, rows);
     }
 
+    /// Render a minimal client-side title bar into an ARGB8888 buffer.
+    pub fn render_titlebar_argb(
+        &mut self,
+        pixels: &mut [u32],
+        width: usize,
+        height: usize,
+        title: &str,
+    ) {
+        self.render_titlebar::<Argb8888>(pixels, width, height, title);
+    }
+
+    /// Render a minimal client-side title bar into an RGB565 buffer.
+    pub fn render_titlebar_565(
+        &mut self,
+        pixels: &mut [u16],
+        width: usize,
+        height: usize,
+        title: &str,
+    ) {
+        self.render_titlebar::<Rgb565>(pixels, width, height, title);
+    }
+
+    fn render_titlebar<F: PixelFormat>(
+        &mut self,
+        pixels: &mut [F::Pixel],
+        width: usize,
+        height: usize,
+        title: &str,
+    ) {
+        let needed = width.saturating_mul(height);
+        if needed == 0 || pixels.len() < needed {
+            return;
+        }
+        let Renderer {
+            font,
+            scale,
+            px_scale,
+            cache,
+            ..
+        } = self;
+        let scale_key = *scale;
+        let scale = scale_key.max(1) as usize;
+        let mut frame = Frame::<F> {
+            pixels: &mut pixels[..needed],
+            width,
+            height,
+        };
+        let bg = Rgb::new(43, 43, 51);
+        let fg = Rgb::new(205, 214, 244);
+        let close_bg = Rgb::new(180, 64, 78);
+        let button_w = height;
+        frame.fill_rect(0, 0, width, height, bg);
+        frame.fill_rect(
+            width.saturating_sub(button_w) as i32,
+            0,
+            button_w.min(width),
+            height,
+            close_bg,
+        );
+
+        let pad = (8 * scale) as i32;
+        let clip_right = width.saturating_sub(2 * button_w).saturating_sub(scale) as i32;
+        let scaled = font.font().as_scaled(*px_scale);
+        let ascent = scaled.ascent().round() as i32;
+        let descent = scaled.descent().round() as i32;
+        let baseline = (height as i32 + ascent + descent) / 2;
+        let mut x = pad;
+        for ch in title.chars() {
+            let glyph = cache.get_or_insert(ch, scale_key, || {
+                rasterize_glyph(font.font(), ch, *px_scale)
+            });
+            frame.draw_glyph(glyph, x, baseline, fg, (pad, 0, clip_right, height as i32));
+            let advance = scaled.h_advance(font.font().glyph_id(ch)).ceil() as i32;
+            x += advance.max(1);
+        }
+
+        // Close ("X") icon in the right button.
+        let icon = (height / 3).max(2);
+        let thickness = scale.max(1);
+        let cx = (width - button_w / 2) as i32;
+        let cy = (height / 2) as i32;
+        for i in 0..=icon as i32 {
+            let t = i - icon as i32 / 2;
+            frame.fill_rect(
+                cx + t - thickness as i32 / 2,
+                cy + t,
+                thickness,
+                thickness,
+                fg,
+            );
+            frame.fill_rect(
+                cx - t - thickness as i32 / 2,
+                cy + t,
+                thickness,
+                thickness,
+                fg,
+            );
+        }
+
+        // Maximize icon in the button left of close.
+        if width >= 2 * button_w {
+            let mx = (width - button_w - button_w / 2) as i32;
+            let half = icon as i32 / 2;
+            let left = mx - half;
+            let top = cy - half;
+            let size = icon as i32;
+            frame.fill_rect(left, top, size as usize, thickness, fg);
+            frame.fill_rect(left, top + size, size as usize, thickness, fg);
+            frame.fill_rect(left, top, thickness, size as usize, fg);
+            frame.fill_rect(
+                left + size - thickness as i32 + 1,
+                top,
+                thickness,
+                size as usize,
+                fg,
+            );
+        }
+    }
+
     fn render_rows<F: PixelFormat>(
         &mut self,
         grid: &Grid,

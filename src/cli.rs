@@ -58,13 +58,13 @@ OPTIONS:
     --backend=BACKEND     auto|wayland|x11 (default: auto)
     --format=FMT          Pixel format: auto|rgb565|argb8888 (default: auto)
     --single-instance     One window per session; replaces it on current workspace
-    --cols N              Grid columns (default: 88)
-    --rows N              Grid rows (default: 22)
+    --cols N              Grid columns (default: 88; ignored with -f)
+    --rows N              Grid rows (default: 22; ignored with -f)
     --font PATH           Monospace font file
     --font-px N           Base font size in logical pixels (default: 16)
     --key-repeat N        Key repeat rate in events/sec, 0 disables (default: 25)
     --scale N             Integer HiDPI scale factor
-    -f, --normal-window   Managed normal window instead of overlaid (X11)
+    -f, --normal-window   Decorated resizable normal window, adapts to size
     -e CMD [ARGS...]      Command and arguments to run directly in the PTY
     -h, --help            Show this help
     -V, --version         Show version

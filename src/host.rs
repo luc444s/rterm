@@ -1,6 +1,6 @@
 //! Host event loop wiring PTY, terminal parser and Wayland backend.
 
-use crate::cli::{Backend as BackendChoice, Options};
+use crate::cli::{Backend as BackendChoice, DEFAULT_COLS, DEFAULT_ROWS, Options};
 use crate::input::{InputEvent, encode_key_with_mods};
 use crate::mouse::{MouseButton, MouseEvent, MouseEventKind, encode_mouse};
 use crate::pty::Pty;
@@ -17,10 +17,11 @@ pub fn run(options: &Options) -> Result<(), String> {
     } else {
         None
     };
-    configure_child_env(options);
+    let (cols, rows) = initial_grid(options);
+    configure_child_env(options, cols, rows);
     let argv: Vec<&str> = options.command.iter().map(String::as_str).collect();
-    let mut pty = Pty::spawn(&argv, options.cols, options.rows)
-        .map_err(|err| format!("failed to spawn command: {err}"))?;
+    let mut pty =
+        Pty::spawn(&argv, cols, rows).map_err(|err| format!("failed to spawn command: {err}"))?;
 
     let signals = match Signals::new() {
         Ok(signals) => signals,
@@ -30,7 +31,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         }
     };
 
-    let mut backend = match connect_backend(options) {
+    let mut backend = match connect_backend(options, cols, rows) {
         Ok(backend) => backend,
         Err(err) => {
             terminate_child(&mut pty);
@@ -38,7 +39,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         }
     };
 
-    let mut terminal = Terminal::new(options.cols as usize, options.rows as usize);
+    let mut terminal = Terminal::new(cols as usize, rows as usize);
     let mut state = LoopState {
         dirty: true,
         input_events: Vec::with_capacity(16),
@@ -77,15 +78,28 @@ fn x11_available() -> bool {
     std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
-fn connect_backend(options: &Options) -> Result<Box<dyn WindowBackend>, String> {
+fn initial_grid(options: &Options) -> (u16, u16) {
+    if options.normal_window {
+        (DEFAULT_COLS, DEFAULT_ROWS)
+    } else {
+        (options.cols, options.rows)
+    }
+}
+
+fn connect_backend(
+    options: &Options,
+    cols: u16,
+    rows: u16,
+) -> Result<Box<dyn WindowBackend>, String> {
     let wayland = |options: &Options| -> Result<Box<dyn WindowBackend>, String> {
         crate::wayland::Backend::connect(
             options.font.as_deref(),
             options.font_px,
             options.scale,
-            options.cols as usize,
-            options.rows as usize,
+            cols as usize,
+            rows as usize,
             options.format,
+            options.normal_window,
         )
         .map(|backend| Box::new(backend) as Box<dyn WindowBackend>)
     };
@@ -94,8 +108,8 @@ fn connect_backend(options: &Options) -> Result<Box<dyn WindowBackend>, String> 
             options.font.as_deref(),
             options.font_px,
             options.scale,
-            options.cols as usize,
-            options.rows as usize,
+            cols as usize,
+            rows as usize,
             options.format,
             options.normal_window,
         )
@@ -148,6 +162,12 @@ fn event_loop(
         backend.dispatch_pending()?;
         if backend.should_close() {
             return Ok(());
+        }
+        if let Some((cols, rows)) = backend.take_resize() {
+            terminal.resize(cols as usize, rows as usize);
+            pty.resize(cols, rows)
+                .map_err(|err| format!("failed to resize PTY: {err}"))?;
+            state.dirty = true;
         }
         forward_input(
             backend,
@@ -289,7 +309,7 @@ fn forward_input(
     }
 }
 
-fn configure_child_env(options: &Options) {
+fn configure_child_env(options: &Options, cols: u16, rows: u16) {
     // GNOME keybindings launch commands without WAYLAND_DISPLAY; rterm can
     // infer the default Wayland socket, and children/apps need the variable.
     let wants_wayland = match options.backend {
@@ -316,8 +336,8 @@ fn configure_child_env(options: &Options) {
     unsafe {
         std::env::set_var("TERM", "xterm-256color");
         std::env::set_var("COLORTERM", "truecolor");
-        std::env::set_var("COLUMNS", options.cols.to_string());
-        std::env::set_var("LINES", options.rows.to_string());
+        std::env::set_var("COLUMNS", cols.to_string());
+        std::env::set_var("LINES", rows.to_string());
     }
 }
 

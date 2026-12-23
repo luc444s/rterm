@@ -23,7 +23,13 @@ use wayland_client::protocol::{
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
+use wayland_protocols::xdg::decoration::zv1::client::{
+    zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
+};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+
+pub(crate) const TITLEBAR_H: usize = 28;
+const TITLEBAR_TITLE: &str = "Roxi";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BufferFormat {
@@ -144,16 +150,20 @@ pub(crate) struct State {
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     activation: Option<xdg_activation_v1::XdgActivationV1>,
     activation_token: Option<String>,
-    seat: Option<wl_seat::WlSeat>,
+    decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
+    _toplevel_decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
+    requested_size: Option<(i32, i32)>,
+    pub(crate) seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     _outputs: Vec<wl_output::WlOutput>,
     surface: Option<wl_surface::WlSurface>,
     xdg_surface: Option<xdg_surface::XdgSurface>,
-    xdg_toplevel: Option<xdg_toplevel::XdgToplevel>,
+    pub(crate) xdg_toplevel: Option<xdg_toplevel::XdgToplevel>,
     configured: bool,
     redraw: bool,
-    should_close: bool,
+    pub(crate) should_close: bool,
+    pub(crate) maximized: bool,
     buffer: Option<ShmBuffer>,
     next_buffer_id: usize,
     advertised_argb8888: bool,
@@ -171,6 +181,9 @@ impl State {
             wm_base: None,
             activation: None,
             activation_token: None,
+            decoration_manager: None,
+            _toplevel_decoration: None,
+            requested_size: None,
             seat: None,
             pointer: None,
             keyboard: None,
@@ -181,6 +194,7 @@ impl State {
             configured: false,
             redraw: true,
             should_close: false,
+            maximized: false,
             buffer: None,
             next_buffer_id: 0,
             advertised_argb8888: false,
@@ -198,6 +212,8 @@ pub struct Backend {
     cols: usize,
     rows: usize,
     format: BufferFormat,
+    normal_window: bool,
+    pending_resize: Option<(u16, u16)>,
     previous_cells: Vec<Cell>,
     previous_cursor: (usize, usize),
     previous_cursor_visible: bool,
@@ -215,6 +231,7 @@ impl Backend {
         cols: usize,
         rows: usize,
         format_choice: FormatChoice,
+        normal_window: bool,
     ) -> Result<Self, String> {
         let connection = connect_wayland()?;
         let mut queue = connection.new_event_queue::<State>();
@@ -275,15 +292,27 @@ impl Backend {
         let xdg_toplevel = xdg_surface.get_toplevel(&qh, ());
         xdg_toplevel.set_title("Roxi".into());
         xdg_toplevel.set_app_id("roxi".into());
+        if let Some(manager) = &state.decoration_manager {
+            let decoration = manager.get_toplevel_decoration(&xdg_toplevel, &qh, ());
+            decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ServerSide);
+            state._toplevel_decoration = Some(decoration);
+        }
 
         let (cell_w, cell_h) = renderer.logical_cell_size();
+        let titlebar_h = if normal_window { TITLEBAR_H } else { 0 };
         state.input.geometry = Geometry {
             cols,
             rows,
             cell_w,
             cell_h,
+            titlebar_h,
         };
-        xdg_surface.set_window_geometry(0, 0, (cols * cell_w) as i32, (rows * cell_h) as i32);
+        xdg_surface.set_window_geometry(
+            0,
+            0,
+            (cols * cell_w) as i32,
+            (rows * cell_h + titlebar_h) as i32,
+        );
 
         let token_proxy = state.activation.as_ref().map(|activation| {
             let token = activation.get_activation_token(&qh, ());
@@ -319,6 +348,8 @@ impl Backend {
             cols,
             rows,
             format,
+            normal_window,
+            pending_resize: None,
             previous_cells: Vec::new(),
             previous_cursor: (0, 0),
             previous_cursor_visible: false,
@@ -338,7 +369,57 @@ impl Backend {
             .dispatch_pending(&mut self.state)
             .map_err(|err| format!("Wayland dispatch failed: {err}"))?;
         self.sync_scale();
+        self.sync_size();
         Ok(())
+    }
+
+    pub fn take_resize(&mut self) -> Option<(u16, u16)> {
+        self.pending_resize.take()
+    }
+
+    fn sync_size(&mut self) {
+        if !self.normal_window {
+            self.state.requested_size = None;
+            return;
+        }
+        let Some((width, height)) = self.state.requested_size.take() else {
+            return;
+        };
+        let (cell_w, cell_h) = self.renderer.logical_cell_size();
+        let titlebar_h = self.titlebar_logical_h();
+        let cols = (width.max(0) as usize / cell_w.max(1)).max(1);
+        let rows = ((height.max(0) as usize).saturating_sub(titlebar_h) / cell_h.max(1)).max(1);
+        if cols == self.cols && rows == self.rows {
+            return;
+        }
+        self.cols = cols;
+        self.rows = rows;
+        self.state.input.geometry.cols = cols;
+        self.state.input.geometry.rows = rows;
+        self.state.input.geometry.titlebar_h = titlebar_h;
+        if let Some(surface) = &self.state.xdg_surface {
+            surface.set_window_geometry(
+                0,
+                0,
+                (cols * cell_w) as i32,
+                (rows * cell_h + titlebar_h) as i32,
+            );
+        }
+        self.pending_resize = Some((cols as u16, rows as u16));
+        self.state.redraw = true;
+    }
+
+    fn titlebar_logical_h(&self) -> usize {
+        if self.normal_window { TITLEBAR_H } else { 0 }
+    }
+
+    fn titlebar_px(&self) -> usize {
+        self.titlebar_logical_h() * self.renderer.scale() as usize
+    }
+
+    fn total_buffer_size(&self) -> (usize, usize) {
+        let (width, height) = self.renderer.buffer_size(self.cols, self.rows);
+        (width, height + self.titlebar_px())
     }
 
     pub fn read_events(&mut self) -> Result<(), String> {
@@ -403,7 +484,7 @@ impl Backend {
     }
 
     fn ensure_buffer(&mut self) -> Result<bool, String> {
-        let desired = self.renderer.buffer_size(self.cols, self.rows);
+        let desired = self.total_buffer_size();
         if let Some(buffer) = &self.state.buffer {
             if buffer.width == desired.0 && buffer.height == desired.1 {
                 return Ok(true);
@@ -463,11 +544,13 @@ impl Backend {
                 return Ok(false);
             }
         }
+        let full_redraw = !self.has_previous;
         self.compute_dirty_rows(grid, cursor_visible);
         if self.dirty_rows.is_empty() {
             return Ok(true);
         }
         let rows = std::mem::take(&mut self.dirty_rows);
+        let title_h_px = self.titlebar_px();
         let render_result = {
             let Some(buffer) = self.state.buffer.as_mut() else {
                 self.dirty_rows = rows;
@@ -476,6 +559,7 @@ impl Backend {
             buffer.busy = true;
             let width = buffer.width;
             let height = buffer.height;
+            let grid_height = height - title_h_px;
             match buffer.format {
                 BufferFormat::Argb8888 => {
                     let len = width * height;
@@ -484,12 +568,20 @@ impl Backend {
                     // not released by the compositor.
                     let pixels =
                         unsafe { std::slice::from_raw_parts_mut(buffer.ptr.cast::<u32>(), len) };
+                    if title_h_px > 0 && full_redraw {
+                        self.renderer.render_titlebar_argb(
+                            &mut pixels[..width * title_h_px],
+                            width,
+                            title_h_px,
+                            TITLEBAR_TITLE,
+                        );
+                    }
                     self.renderer.render_pixels_argb_rows(
                         grid,
                         cursor_visible,
-                        pixels,
+                        &mut pixels[width * title_h_px..],
                         width,
-                        height,
+                        grid_height,
                         Some(&rows),
                     );
                     Ok(())
@@ -499,12 +591,20 @@ impl Backend {
                     // SAFETY: same mapping invariant as above, with u16 pixels.
                     let pixels =
                         unsafe { std::slice::from_raw_parts_mut(buffer.ptr.cast::<u16>(), len) };
+                    if title_h_px > 0 && full_redraw {
+                        self.renderer.render_titlebar_565(
+                            &mut pixels[..width * title_h_px],
+                            width,
+                            title_h_px,
+                            TITLEBAR_TITLE,
+                        );
+                    }
                     self.renderer.render_pixels_565(
                         grid,
                         cursor_visible,
-                        pixels,
+                        &mut pixels[width * title_h_px..],
                         width,
-                        height,
+                        grid_height,
                         Some(&rows),
                     );
                     Ok(())
@@ -532,11 +632,15 @@ impl Backend {
             .ok_or_else(|| "Wayland surface not initialized".to_string())?;
         let scale = self.renderer.scale() as i32;
         let (logical_w, logical_h) = self.renderer.logical_cell_size();
+        let title_h = self.titlebar_logical_h();
         let damage_w = (self.cols * logical_w) as i32;
         if surface.version() >= 3 {
             surface.set_buffer_scale(scale);
         }
         surface.attach(Some(&wl_buffer), 0, 0);
+        if full_redraw && title_h > 0 {
+            surface.damage(0, 0, damage_w, title_h as i32);
+        }
         let mut index = 0;
         while index < rows.len() {
             let first = rows[index];
@@ -546,7 +650,7 @@ impl Backend {
             }
             surface.damage(
                 0,
-                (first * logical_h) as i32,
+                (title_h + first * logical_h) as i32,
                 damage_w,
                 ((last - first) * logical_h) as i32,
             );
@@ -669,6 +773,16 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     );
                     state.activation = Some(activation);
                 }
+                "zxdg_decoration_manager_v1" => {
+                    let manager = registry
+                        .bind::<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, _, _>(
+                            name,
+                            version.min(1),
+                            qh,
+                            (),
+                        );
+                    state.decoration_manager = Some(manager);
+                }
                 "wl_seat" => {
                     let seat = registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(1), qh, ());
                     state.seat = Some(seat);
@@ -771,7 +885,12 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
     ) {
         match event {
             xdg_toplevel::Event::Close => state.should_close = true,
-            xdg_toplevel::Event::Configure { .. } => state.redraw = true,
+            xdg_toplevel::Event::Configure { width, height, .. } => {
+                if width > 0 && height > 0 {
+                    state.requested_size = Some((width, height));
+                }
+                state.redraw = true;
+            }
             _ => {}
         }
     }
@@ -837,6 +956,8 @@ impl Dispatch<wl_shm::WlShm, ()> for State {
 }
 
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
+delegate_noop!(State: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
+delegate_noop!(State: ignore zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1);
 
 impl crate::window::WindowBackend for Backend {
     fn poll_fd(&self) -> libc::c_int {
@@ -857,6 +978,10 @@ impl crate::window::WindowBackend for Backend {
 
     fn drain_input_into(&mut self, out: &mut Vec<InputEvent>) {
         Backend::drain_input_into(self, out)
+    }
+
+    fn take_resize(&mut self) -> Option<(u16, u16)> {
+        Backend::take_resize(self)
     }
 
     fn is_configured(&self) -> bool {

@@ -267,3 +267,19 @@ fn font_px_option_scales_cells_independently_of_hi_dpi_scale() {
     assert!(Renderer::load_with_font_px(None, 1, Some(0.0)).is_err());
     assert!(Renderer::load_with_font_px(None, 1, Some(f32::NAN)).is_err());
 }
+
+#[test]
+fn renders_titlebar_with_text_and_buttons() {
+    let Ok(mut renderer) = Renderer::load(None, 1) else {
+        return;
+    };
+    let width = 320;
+    let height = 28;
+    let mut pixels = vec![0u32; width * height];
+    renderer.render_titlebar_argb(&mut pixels, width, height, "Roxi");
+    let bg = pixels[0];
+    assert!(pixels.iter().any(|&p| p != bg));
+    let close = pixels[height / 2 * width + (width - height / 2)];
+    assert_ne!(close, bg);
+    assert_ne!(close, pixels[height / 2 * width + height]);
+}

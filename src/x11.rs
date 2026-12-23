@@ -146,6 +146,25 @@ enum PixelBuffer {
 }
 
 impl PixelBuffer {
+    fn destroy(&self, conn: &RustConnection) {
+        if let Self::Shm {
+            ptr,
+            len,
+            shmid,
+            seg,
+        } = self
+        {
+            let _ = conn.shm_detach(*seg);
+            let _ = conn.flush();
+            // SAFETY: the mapping was created by shmat and is no longer used.
+            unsafe {
+                libc::shmdt(ptr.cast());
+                libc::shmctl(*shmid, libc::IPC_RMID, ptr::null_mut());
+            }
+            let _ = len;
+        }
+    }
+
     fn as_mut_slice(&mut self) -> &mut [u32] {
         match self {
             Self::Shm { ptr, len, .. } => {
@@ -184,6 +203,8 @@ pub struct Backend {
     renderer: Renderer,
     cols: usize,
     rows: usize,
+    normal_window: bool,
+    pending_resize: Option<(u16, u16)>,
     buffer: PixelBuffer,
     keymap: KeyMap,
     pressed_keys: HashMap<u8, Key>,
@@ -235,6 +256,7 @@ impl Backend {
         let scale = forced_scale.unwrap_or(1).max(1);
         let renderer = Renderer::load_with_font_px(font, scale, font_px)?;
         let (width, height) = renderer.buffer_size(cols, rows);
+        let (cell_w, cell_h) = renderer.cell_size();
         if width > u16::MAX as usize || height > u16::MAX as usize {
             return Err("X11 window exceeds 65535 pixels".to_string());
         }
@@ -285,7 +307,7 @@ impl Backend {
 
         set_window_properties(&conn, window)?;
         if normal_window {
-            set_fixed_size_hints(&conn, window, width, height)?;
+            set_cell_size_hints(&conn, window, cell_w, cell_h)?;
         }
         conn.map_window(window)
             .map_err(|err| format!("X11 map_window failed: {err}"))?;
@@ -314,6 +336,8 @@ impl Backend {
             renderer,
             cols,
             rows,
+            normal_window,
+            pending_resize: None,
             buffer,
             keymap,
             pressed_keys: HashMap::new(),
@@ -358,6 +382,10 @@ impl Backend {
         out.append(&mut self.pending_input);
     }
 
+    pub fn take_resize(&mut self) -> Option<(u16, u16)> {
+        self.pending_resize.take()
+    }
+
     pub fn is_configured(&self) -> bool {
         self.configured
     }
@@ -385,7 +413,24 @@ impl Backend {
                     self.redraw = true;
                 }
             }
-            Event::ConfigureNotify(_) => {}
+            Event::ConfigureNotify(event) => {
+                if !self.normal_window
+                    || event.event != self.window
+                    || event.width == 0
+                    || event.height == 0
+                {
+                    return;
+                }
+                let (cell_w, cell_h) = self.renderer.cell_size();
+                let cols = (event.width as usize / cell_w.max(1)).clamp(1, u16::MAX as usize);
+                let rows = (event.height as usize / cell_h.max(1)).clamp(1, u16::MAX as usize);
+                if cols != self.cols || rows != self.rows {
+                    self.cols = cols;
+                    self.rows = rows;
+                    self.pending_resize = Some((cols as u16, rows as u16));
+                    self.redraw = true;
+                }
+            }
             Event::KeyPress(event) => {
                 if event.event == self.window {
                     if let Some((key, mods)) = self.keymap.lookup(event.detail, event.state) {
@@ -501,6 +546,15 @@ impl Backend {
 
     pub fn present(&mut self, grid: &Grid, cursor_visible: bool) -> Result<bool, String> {
         self.redraw = false;
+        let desired = self.renderer.buffer_size(self.cols, self.rows);
+        if desired != (self.width, self.height) {
+            let new_buffer = create_pixel_buffer(&self.conn, desired.0, desired.1)?;
+            self.buffer.destroy(&self.conn);
+            self.buffer = new_buffer;
+            self.width = desired.0;
+            self.height = desired.1;
+            self.has_previous = false;
+        }
         let previous = self.has_previous.then_some((
             self.previous_cells.as_slice(),
             self.previous_cursor,
@@ -592,22 +646,7 @@ impl Backend {
 
 impl Drop for Backend {
     fn drop(&mut self) {
-        if let PixelBuffer::Shm {
-            ptr,
-            len,
-            shmid,
-            seg,
-        } = &self.buffer
-        {
-            let _ = self.conn.shm_detach(*seg);
-            let _ = self.conn.flush();
-            // SAFETY: the mapping was created by shmat and is no longer used.
-            unsafe {
-                libc::shmdt(ptr.cast());
-                libc::shmctl(*shmid, libc::IPC_RMID, ptr::null_mut());
-            }
-            let _ = len;
-        }
+        self.buffer.destroy(&self.conn);
         let _ = self.conn.destroy_window(self.window);
         let _ = self.conn.free_gc(self.gc);
         let _ = self.conn.flush();
@@ -669,16 +708,17 @@ fn set_window_properties(conn: &RustConnection, window: xproto::Window) -> Resul
     Ok(())
 }
 
-fn set_fixed_size_hints(
+fn set_cell_size_hints(
     conn: &RustConnection,
     window: xproto::Window,
-    width: usize,
-    height: usize,
+    cell_w: usize,
+    cell_h: usize,
 ) -> Result<(), String> {
-    let size = (width as i32, height as i32);
+    let cell = (cell_w.max(1) as i32, cell_h.max(1) as i32);
     let hints = WmSizeHints {
-        min_size: Some(size),
-        max_size: Some(size),
+        min_size: Some(cell),
+        size_increment: Some(cell),
+        base_size: Some((0, 0)),
         ..WmSizeHints::default()
     };
     hints
@@ -830,6 +870,10 @@ impl crate::window::WindowBackend for Backend {
 
     fn drain_input_into(&mut self, out: &mut Vec<InputEvent>) {
         Backend::drain_input_into(self, out)
+    }
+
+    fn take_resize(&mut self) -> Option<(u16, u16)> {
+        Backend::take_resize(self)
     }
 
     fn is_configured(&self) -> bool {

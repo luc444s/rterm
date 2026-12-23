@@ -81,9 +81,15 @@ teclas en eventos por segundo (por defecto 25; `0` la desactiva) tras 500 ms
 iniciales; `rterm` sintetiza la repetición en el host para Wayland y pide
 auto-repeat detectable al servidor en X11. En X11 la ventana por defecto es
 override-redirect centrada y apilada encima; `-f` (o `--normal-window`) crea
-una ventana normal gestionada por el gestor de ventanas, con tamaño fijo al
-grid actual, sin override-redirect ni apilado forzado. En Wayland la ventana
-ya es normal y gestionada por el compositor.
+una ventana normal gestionada por el gestor de ventanas: sin override-redirect
+ni apilado forzado, con decoraciones del WM, redimensionable en incrementos de
+celda y adaptando el grid y el PTY al tamaño de la ventana. En modo `-f`,
+`--cols`/`--rows` se ignoran (se parte del grid por defecto 88×22 hasta que el
+compositor/WM indique el tamaño) para que mande el tamaño real de la ventana.
+En Wayland se dibuja una barra de título propia (CSD: título «Roxi», botón
+maximizar y cerrar, arrastre para mover la ventana y bordes para redimensionar;
+también se pide `xdg-decoration` servidor si el compositor lo ofrece) y se
+adapta el grid a los configure del compositor en modo `-f`.
 
 ## Dependencias
 

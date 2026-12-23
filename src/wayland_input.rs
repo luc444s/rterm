@@ -6,6 +6,7 @@ use crate::wayland::State;
 use std::collections::HashMap;
 use wayland_client::protocol::{wl_keyboard, wl_pointer};
 use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
+use wayland_protocols::xdg::shell::client::xdg_toplevel;
 use xkbcommon::xkb::{self, keysyms as ks};
 
 #[derive(Clone, Copy, Debug)]
@@ -14,6 +15,7 @@ pub(crate) struct Geometry {
     pub(crate) rows: usize,
     pub(crate) cell_w: usize,
     pub(crate) cell_h: usize,
+    pub(crate) titlebar_h: usize,
 }
 
 struct Xkb {
@@ -30,6 +32,7 @@ pub(crate) struct InputState {
     pointer_pos: (f64, f64),
     pointer_focus: bool,
     pointer_button: Option<MouseButton>,
+    titlebar_press: bool,
 }
 
 impl InputState {
@@ -40,6 +43,7 @@ impl InputState {
                 rows: 1,
                 cell_w: 1,
                 cell_h: 1,
+                titlebar_h: 0,
             },
             xkb: None,
             pending_input: Vec::with_capacity(16),
@@ -47,11 +51,13 @@ impl InputState {
             pointer_pos: (0.0, 0.0),
             pointer_focus: false,
             pointer_button: None,
+            titlebar_press: false,
         }
     }
     fn cell_at(&self, x: f64, y: f64) -> (u16, u16) {
         let cell_w = self.geometry.cell_w.max(1) as f64;
         let cell_h = self.geometry.cell_h.max(1) as f64;
+        let y = y - self.geometry.titlebar_h as f64;
         let col = if x <= 0.0 { 0 } else { (x / cell_w) as usize };
         let row = if y <= 0.0 { 0 } else { (y / cell_h) as usize };
         let col = col.min(self.geometry.cols.saturating_sub(1)) as u16 + 1;
@@ -68,6 +74,41 @@ impl InputState {
     fn release_all_keys(&mut self) {
         for (_, key) in self.pressed_keys.drain() {
             self.pending_input.push(InputEvent::KeyRelease { key });
+        }
+    }
+
+    fn in_titlebar(&self) -> bool {
+        self.geometry.titlebar_h > 0
+            && self.pointer_pos.1 >= 0.0
+            && self.pointer_pos.1 < self.geometry.titlebar_h as f64
+    }
+
+    fn window_size(&self) -> (f64, f64) {
+        let width = (self.geometry.cols * self.geometry.cell_w) as f64;
+        let height = (self.geometry.rows * self.geometry.cell_h + self.geometry.titlebar_h) as f64;
+        (width, height)
+    }
+
+    fn resize_edge(&self, x: f64, y: f64) -> Option<xdg_toplevel::ResizeEdge> {
+        if self.geometry.titlebar_h == 0 {
+            return None;
+        }
+        let border = 6.0;
+        let (width, height) = self.window_size();
+        let left = x < border;
+        let right = x >= width - border;
+        let top = y < border;
+        let bottom = y >= height - border;
+        match (left, right, top, bottom) {
+            (true, _, true, _) => Some(xdg_toplevel::ResizeEdge::TopLeft),
+            (_, true, true, _) => Some(xdg_toplevel::ResizeEdge::TopRight),
+            (true, _, _, true) => Some(xdg_toplevel::ResizeEdge::BottomLeft),
+            (_, true, _, true) => Some(xdg_toplevel::ResizeEdge::BottomRight),
+            (true, _, _, _) => Some(xdg_toplevel::ResizeEdge::Left),
+            (_, true, _, _) => Some(xdg_toplevel::ResizeEdge::Right),
+            (_, _, true, _) => Some(xdg_toplevel::ResizeEdge::Top),
+            (_, _, _, true) => Some(xdg_toplevel::ResizeEdge::Bottom),
+            _ => None,
         }
     }
 
@@ -108,6 +149,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
             wl_pointer::Event::Leave { .. } => {
                 state.input.pointer_focus = false;
                 state.input.pointer_button = None;
+                state.input.titlebar_press = false;
             }
             wl_pointer::Event::Motion {
                 surface_x,
@@ -115,13 +157,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 ..
             } => {
                 state.input.pointer_pos = (surface_x, surface_y);
-                if state.input.pointer_focus {
+                if state.input.pointer_focus && !state.input.in_titlebar() {
                     let button = state.input.pointer_button.unwrap_or(MouseButton::None);
                     state.input.emit_mouse(MouseEventKind::Move, button);
                 }
             }
             wl_pointer::Event::Button {
-                button, state: bs, ..
+                button,
+                state: bs,
+                serial,
+                ..
             } => {
                 let Some(mapped) = InputState::pointer_button_from_code(button) else {
                     return;
@@ -129,10 +174,54 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 if let WEnum::Value(button_state) = bs {
                     match button_state {
                         wl_pointer::ButtonState::Pressed => {
+                            if mapped == MouseButton::Left {
+                                let (x, y) = state.input.pointer_pos;
+                                if let Some(edge) = state.input.resize_edge(x, y) {
+                                    if let (Some(seat), Some(toplevel)) =
+                                        (state.seat.clone(), state.xdg_toplevel.clone())
+                                    {
+                                        toplevel.resize(&seat, serial, edge);
+                                    }
+                                    state.input.titlebar_press = true;
+                                    return;
+                                }
+                                if state.input.in_titlebar() {
+                                    let (width, _) = state.input.window_size();
+                                    let title_h = state.input.geometry.titlebar_h as f64;
+                                    if x >= width - title_h && state.input.geometry.titlebar_h > 0 {
+                                        state.should_close = true;
+                                    } else if x >= width - 2.0 * title_h
+                                        && state.input.geometry.titlebar_h > 0
+                                    {
+                                        if let Some(toplevel) = state.xdg_toplevel.clone() {
+                                            if state.maximized {
+                                                toplevel.unset_maximized();
+                                            } else {
+                                                toplevel.set_maximized();
+                                            }
+                                            state.maximized = !state.maximized;
+                                        }
+                                    } else if let (Some(seat), Some(toplevel)) =
+                                        (state.seat.clone(), state.xdg_toplevel.clone())
+                                    {
+                                        toplevel._move(&seat, serial);
+                                    }
+                                    state.input.titlebar_press = true;
+                                    return;
+                                }
+                                if state.input.in_titlebar() {
+                                    state.input.titlebar_press = true;
+                                    return;
+                                }
+                            }
                             state.input.pointer_button = Some(mapped);
                             state.input.emit_mouse(MouseEventKind::Press, mapped);
                         }
                         wl_pointer::ButtonState::Released => {
+                            if state.input.titlebar_press {
+                                state.input.titlebar_press = false;
+                                return;
+                            }
                             state.input.pointer_button = None;
                             state.input.emit_mouse(MouseEventKind::Release, mapped);
                         }

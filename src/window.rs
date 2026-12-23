@@ -9,6 +9,8 @@ pub trait WindowBackend {
     fn read_events(&mut self) -> Result<(), String>;
     fn flush(&self) -> Result<(), String>;
     fn drain_input_into(&mut self, out: &mut Vec<InputEvent>);
+    /// Grid size requested by a user resize in normal window mode.
+    fn take_resize(&mut self) -> Option<(u16, u16)>;
     fn is_configured(&self) -> bool;
     fn should_close(&self) -> bool;
     fn take_redraw(&mut self) -> bool;
