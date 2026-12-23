@@ -95,6 +95,7 @@ fn connect_backend(
             rows as usize,
             options.format,
             options.normal_window,
+            &options.palette,
         )
         .map(|backend| Box::new(backend) as Box<dyn WindowBackend>)
     };
@@ -107,6 +108,7 @@ fn connect_backend(
             rows as usize,
             options.format,
             options.normal_window,
+            &options.palette,
         )
         .map(|backend| Box::new(backend) as Box<dyn WindowBackend>)
     };

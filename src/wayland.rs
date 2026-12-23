@@ -206,6 +206,7 @@ pub struct Backend {
 }
 
 impl Backend {
+    #[allow(clippy::too_many_arguments)]
     pub fn connect(
         font: Option<&Path>,
         font_px: Option<f32>,
@@ -214,6 +215,7 @@ impl Backend {
         rows: usize,
         format_choice: FormatChoice,
         normal_window: bool,
+        palette: &crate::palette::Palette,
     ) -> Result<Self, String> {
         let connection = connect_wayland()?;
         let mut queue = connection.new_event_queue::<State>();
@@ -267,7 +269,8 @@ impl Backend {
         let scale = forced_scale
             .unwrap_or_else(|| state.detected_scale.max(1))
             .max(1);
-        let renderer = Renderer::load_with_font_px(font, scale, font_px)?;
+        let mut renderer = Renderer::load_with_font_px(font, scale, font_px)?;
+        renderer.set_palette(palette.clone());
 
         let surface = compositor.create_surface(&qh, ());
         let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, ());
@@ -577,8 +580,16 @@ impl Backend {
                         Some(&rows),
                     );
                     fill_padding_argb(
-                        pixels, width, height, title_h_px, content_w, content_h, grid, cell_w_px,
+                        pixels,
+                        width,
+                        height,
+                        title_h_px,
+                        content_w,
+                        content_h,
+                        grid,
+                        cell_w_px,
                         cell_h_px,
+                        self.renderer.palette(),
                     );
                     if self.csd.corner_close() {
                         draw_corner_close_argb(pixels, width, height, scale);
@@ -607,8 +618,16 @@ impl Backend {
                         Some(&rows),
                     );
                     fill_padding_565(
-                        pixels, width, height, title_h_px, content_w, content_h, grid, cell_w_px,
+                        pixels,
+                        width,
+                        height,
+                        title_h_px,
+                        content_w,
+                        content_h,
+                        grid,
+                        cell_w_px,
                         cell_h_px,
+                        self.renderer.palette(),
                     );
                     if self.csd.corner_close() {
                         draw_corner_close_565(pixels, width, height, scale);

@@ -7,6 +7,7 @@
 
 use crate::font::{MappedFontData, find_font_path, map_font_file};
 use crate::grid::{Attrs, Color, Grid, char_width};
+use crate::palette::Palette;
 use ab_glyph::{Font as _, FontRef, PxScale, ScaleFont as _};
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
@@ -14,7 +15,7 @@ use std::path::Path;
 
 pub const DEFAULT_FONT_PX: f32 = 16.0;
 
-const ANSI_16: [Rgb; 16] = [
+pub(crate) const ANSI_16: [Rgb; 16] = [
     Rgb::new(0, 0, 0),
     Rgb::new(205, 0, 0),
     Rgb::new(0, 205, 0),
@@ -456,6 +457,7 @@ pub struct Renderer {
     base_cell_w: usize,
     base_cell_h: usize,
     cache: GlyphCache,
+    palette: Palette,
 }
 
 impl Renderer {
@@ -496,6 +498,7 @@ impl Renderer {
             base_cell_w: base.0,
             base_cell_h: base.1,
             cache: GlyphCache::new(),
+            palette: Palette::default(),
         };
         renderer.recompute_metrics();
         Ok(renderer)
@@ -504,6 +507,14 @@ impl Renderer {
     /// Number of bytes in the mapped font backing.
     pub fn font_data_len(&self) -> usize {
         self.font.owner.as_slice().len()
+    }
+
+    pub fn set_palette(&mut self, palette: Palette) {
+        self.palette = palette;
+    }
+
+    pub fn palette(&self) -> &Palette {
+        &self.palette
     }
 
     pub const fn scale(&self) -> u32 {
@@ -748,6 +759,7 @@ impl Renderer {
             cell_h,
             baseline_offset,
             cache,
+            palette,
             ..
         } = self;
         let font_ref = font.font();
@@ -766,6 +778,7 @@ impl Renderer {
                 *cell_h,
                 *baseline_offset,
                 cache,
+                palette,
             );
         };
         match rows {
@@ -799,16 +812,20 @@ fn render_row<F: PixelFormat>(
     cell_h: usize,
     baseline_offset: i32,
     cache: &mut GlyphCache,
+    palette: &Palette,
 ) {
     for col in 0..grid.cols() {
         let Some(cell) = grid.cell(row, col) else {
             continue;
         };
         let attrs = cell.attrs();
-        let resolved = resolve_attrs(attrs);
+        let resolved = palette.resolve_attrs(attrs);
         let is_cursor = cursor_visible && cursor == (row, col);
         let (fg, bg) = if is_cursor {
-            (resolved.bg, resolved.fg)
+            match (palette.cursor_fg, palette.cursor_bg) {
+                (Some(fg), Some(bg)) => (fg, bg),
+                _ => (resolved.bg, resolved.fg),
+            }
         } else {
             (resolved.fg, resolved.bg)
         };

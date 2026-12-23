@@ -31,6 +31,7 @@ pub mod input;
 pub mod lock;
 pub mod mouse;
 mod padding;
+pub mod palette;
 pub mod pty;
 pub mod render;
 pub mod repeat;

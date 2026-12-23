@@ -5,7 +5,8 @@
 //! so no desktop/strip border shows through at the right or bottom edge.
 
 use crate::grid::Grid;
-use crate::render::{DEFAULT_BG, PixelFormat, Rgb, resolve_attrs};
+use crate::palette::Palette;
+use crate::render::{PixelFormat, Rgb};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fill_padding_argb(
@@ -18,6 +19,7 @@ pub(crate) fn fill_padding_argb(
     grid: &Grid,
     cell_w: usize,
     cell_h: usize,
+    palette: &Palette,
 ) {
     fill_padding::<crate::render::Argb8888>(
         pixels,
@@ -29,6 +31,7 @@ pub(crate) fn fill_padding_argb(
         grid,
         cell_w,
         cell_h,
+        palette,
     );
 }
 
@@ -43,6 +46,7 @@ pub(crate) fn fill_padding_565(
     grid: &Grid,
     cell_w: usize,
     cell_h: usize,
+    palette: &Palette,
 ) {
     fill_padding::<crate::render::Rgb565>(
         pixels,
@@ -54,13 +58,14 @@ pub(crate) fn fill_padding_565(
         grid,
         cell_w,
         cell_h,
+        palette,
     );
 }
 
-fn cell_bg(grid: &Grid, row: usize, col: usize) -> Rgb {
+fn cell_bg(grid: &Grid, row: usize, col: usize, palette: &Palette) -> Rgb {
     grid.cell(row, col)
-        .map(|cell| resolve_attrs(cell.attrs()).bg)
-        .unwrap_or(DEFAULT_BG)
+        .map(|cell| palette.resolve_attrs(cell.attrs()).bg)
+        .unwrap_or(palette.background)
 }
 
 fn fill_rect<F: PixelFormat>(
@@ -94,6 +99,7 @@ fn fill_padding<F: PixelFormat>(
     grid: &Grid,
     cell_w: usize,
     cell_h: usize,
+    palette: &Palette,
 ) {
     if width == 0 || height == 0 || pixels.len() < width * height {
         return;
@@ -107,7 +113,7 @@ fn fill_padding<F: PixelFormat>(
         if y0 >= content_h {
             break;
         }
-        let bg = cell_bg(grid, row, cols.saturating_sub(1));
+        let bg = cell_bg(grid, row, cols.saturating_sub(1), palette);
         fill_rect::<F>(
             pixels,
             width,
@@ -125,7 +131,7 @@ fn fill_padding<F: PixelFormat>(
             if x0 >= content_w {
                 break;
             }
-            let bg = cell_bg(grid, last_row, col);
+            let bg = cell_bg(grid, last_row, col, palette);
             fill_rect::<F>(
                 pixels,
                 width,
@@ -136,7 +142,7 @@ fn fill_padding<F: PixelFormat>(
                 bg,
             );
         }
-        let bg = cell_bg(grid, last_row, cols - 1);
+        let bg = cell_bg(grid, last_row, cols - 1, palette);
         fill_rect::<F>(
             pixels,
             width,
@@ -164,7 +170,9 @@ mod tests {
         }
         let mut pixels = vec![0u32; 20 * 12];
         // 2x2 grid of 6x5 cells => content 12x10 inside 20x12 buffer.
-        fill_padding_argb(&mut pixels, 20, 12, 0, 12, 10, &grid, 6, 5);
+        let mut palette = Palette::default();
+        palette.apply_assignment("background=010203").unwrap();
+        fill_padding_argb(&mut pixels, 20, 12, 0, 12, 10, &grid, 6, 5, &palette);
         let bg = Rgb::new(1, 2, 3).pack();
         for y in 0..10 {
             assert!((12..20).all(|x| pixels[y * 20 + x] == bg), "row {y}");

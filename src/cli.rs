@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::palette::Palette;
+
 /// Window backend selected on the command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
@@ -32,6 +34,7 @@ pub struct Options {
     pub font_px: Option<f32>,
     pub key_repeat: u32,
     pub normal_window: bool,
+    pub palette: Palette,
     pub scale: Option<u32>,
     pub command: Vec<String>,
 }
@@ -62,6 +65,9 @@ OPTIONS:
     --rows N              Grid rows (default: 22; ignored with -f)
     --font PATH           Monospace font file
     --font-px N           Base font size in logical pixels (default: 16)
+    --color KEY=HEX       Palette colour, repeatable (foreground, background,
+                          regular0-7, bright0-7, selection-*, jump-labels,
+                          cursor, urls)
     --key-repeat N        Key repeat rate in events/sec, 0 disables (default: 25)
     --scale N             Integer HiDPI scale factor
     -f, --normal-window   Decorated resizable normal window, adapts to size
@@ -82,6 +88,7 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
     let mut font_px = None;
     let mut key_repeat = crate::repeat::DEFAULT_KEY_REPEAT;
     let mut normal_window = false;
+    let mut palette = Palette::default();
     let mut scale = None;
     let mut command: Vec<String> = Vec::new();
 
@@ -160,6 +167,16 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
             _ if arg.starts_with("--font-px=") => {
                 font_px = Some(parse_font_px(&arg["--font-px=".len()..])?);
             }
+            _ if arg.starts_with("--color=") => {
+                palette.apply_assignment(&arg["--color=".len()..])?;
+            }
+            "--color" => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| "missing value for --color".to_string())?;
+                palette.apply_assignment(value)?;
+            }
             "--key-repeat" => {
                 i += 1;
                 let value = args
@@ -202,6 +219,7 @@ pub fn parse_args(args: &[String]) -> Result<CliAction, String> {
         font_px,
         key_repeat,
         normal_window,
+        palette,
         scale,
         command,
     }))
@@ -312,6 +330,7 @@ mod tests {
         assert_eq!(opts.rows, 22);
         assert_eq!(opts.key_repeat, crate::repeat::DEFAULT_KEY_REPEAT);
         assert!(!opts.normal_window);
+        assert_eq!(opts.palette, Palette::default());
         assert_eq!(opts.command, vec!["roxi", "-show", "drun"]);
     }
 
@@ -382,6 +401,44 @@ mod tests {
         }
         assert!(parse_args(&args(&["--key-repeat", "fast", "-e", "true"])).is_err());
         assert!(parse_args(&args(&["--key-repeat", "-1", "-e", "true"])).is_err());
+    }
+
+    #[test]
+    fn parses_repeatable_color_flags() {
+        let action = parse_args(&args(&[
+            "--color",
+            "foreground=cdd6f4",
+            "--color=background=1e1e2e",
+            "--color",
+            "regular0=#45475a",
+            "--color",
+            "cursor=1e1e2e,f5e0dc",
+            "-e",
+            "true",
+        ]))
+        .unwrap();
+        let CliAction::Run(opts) = action else {
+            panic!("expected Run");
+        };
+        assert_eq!(
+            opts.palette.foreground,
+            crate::render::Rgb::new(0xcd, 0xd6, 0xf4)
+        );
+        assert_eq!(
+            opts.palette.background,
+            crate::render::Rgb::new(0x1e, 0x1e, 0x2e)
+        );
+        assert_eq!(
+            opts.palette.ansi[0],
+            crate::render::Rgb::new(0x45, 0x47, 0x5a)
+        );
+        assert_eq!(
+            opts.palette.cursor_bg,
+            Some(crate::render::Rgb::new(0xf5, 0xe0, 0xdc))
+        );
+        assert!(parse_args(&args(&["--color", "nope=000000", "-e", "true"])).is_err());
+        assert!(parse_args(&args(&["--color", "foreground=zzz", "-e", "true"])).is_err());
+        assert!(parse_args(&args(&["--color", "-e", "true"])).is_err());
     }
 
     #[test]

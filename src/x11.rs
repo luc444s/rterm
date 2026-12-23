@@ -218,6 +218,7 @@ pub struct Backend {
 }
 
 impl Backend {
+    #[allow(clippy::too_many_arguments)]
     pub fn connect(
         font: Option<&Path>,
         font_px: Option<f32>,
@@ -226,6 +227,7 @@ impl Backend {
         rows: usize,
         format_choice: FormatChoice,
         normal_window: bool,
+        palette: &crate::palette::Palette,
     ) -> Result<Self, String> {
         if format_choice == FormatChoice::Rgb565 {
             return Err("RGB565 format is only supported by the Wayland backend".to_string());
@@ -253,7 +255,8 @@ impl Backend {
         }
 
         let scale = forced_scale.unwrap_or(1).max(1);
-        let renderer = Renderer::load_with_font_px(font, scale, font_px)?;
+        let mut renderer = Renderer::load_with_font_px(font, scale, font_px)?;
+        renderer.set_palette(palette.clone());
         let (width, height) = renderer.buffer_size(cols, rows);
         if width > u16::MAX as usize || height > u16::MAX as usize {
             return Err("X11 window exceeds 65535 pixels".to_string());
