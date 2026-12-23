@@ -20,6 +20,8 @@
 //! * [`cli`]: command line parsing for the `rterm` binary.
 
 pub mod cli;
+mod csd;
+mod damage;
 pub mod font;
 pub mod grid;
 pub mod host;

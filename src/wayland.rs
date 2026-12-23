@@ -6,11 +6,13 @@
 //! to encode with `rterm::input` / `rterm::mouse`.
 
 use crate::cli::FormatChoice;
+use crate::csd::{Csd, configure_states_tiled, draw_corner_close_565, draw_corner_close_argb};
+use crate::damage::collect_dirty_rows;
 use crate::grid::{Cell, Grid};
 pub use crate::input::InputEvent;
 use crate::render::Renderer;
 use crate::wayland_input::{Geometry, InputState};
-use crate::window_layout::{CSD_TITLEBAR_H, app_id, grid_for_surface, surface_size, title};
+use crate::window_layout::{app_id, grid_for_surface, surface_size, title};
 use std::env;
 use std::ffi::CString;
 use std::io;
@@ -162,6 +164,7 @@ pub(crate) struct State {
     redraw: bool,
     pub(crate) should_close: bool,
     pub(crate) maximized: bool,
+    tiled: bool,
     buffer: Option<ShmBuffer>,
     next_buffer_id: usize,
     advertised_argb8888: bool,
@@ -193,6 +196,7 @@ impl State {
             redraw: true,
             should_close: false,
             maximized: false,
+            tiled: false,
             buffer: None,
             next_buffer_id: 0,
             advertised_argb8888: false,
@@ -210,7 +214,7 @@ pub struct Backend {
     cols: usize,
     rows: usize,
     format: BufferFormat,
-    normal_window: bool,
+    csd: Csd,
     pending_resize: Option<(u16, u16)>,
     previous_cells: Vec<Cell>,
     previous_cursor: (usize, usize),
@@ -296,14 +300,16 @@ impl Backend {
             state._toplevel_decoration = Some(decoration);
         }
 
+        let csd = Csd::new(normal_window);
         let (cell_w, cell_h) = renderer.logical_cell_size();
-        let titlebar_h = if normal_window { CSD_TITLEBAR_H } else { 0 };
+        let titlebar_h = csd.titlebar_h();
         state.input.geometry = Geometry {
             cols,
             rows,
             cell_w,
             cell_h,
             titlebar_h,
+            close_corner: false,
         };
         let (win_w, win_h) = surface_size(cols, rows, cell_w, cell_h, titlebar_h);
         xdg_surface.set_window_geometry(0, 0, win_w as i32, win_h as i32);
@@ -342,7 +348,7 @@ impl Backend {
             cols,
             rows,
             format,
-            normal_window,
+            csd,
             pending_resize: None,
             previous_cells: Vec::new(),
             previous_cursor: (0, 0),
@@ -375,23 +381,25 @@ impl Backend {
         let Some((width, height)) = self.state.requested_size.take() else {
             return;
         };
+        let width = width.max(0) as usize;
+        let height = height.max(0) as usize;
         let (cell_w, cell_h) = self.renderer.logical_cell_size();
-        let titlebar_h = self.titlebar_logical_h();
-        let (cols, rows) = grid_for_surface(
-            width.max(0) as usize,
-            height.max(0) as usize,
-            cell_w,
-            cell_h,
-            titlebar_h,
-        );
-        if cols == self.cols && rows == self.rows {
+        let expected = surface_size(self.cols, self.rows, cell_w, cell_h, self.csd.titlebar_h());
+        let tiled_changed = self
+            .csd
+            .on_configure(width, height, self.state.tiled, expected);
+        let titlebar_h = self.csd.titlebar_h();
+        let (cols, rows) = grid_for_surface(width, height, cell_w, cell_h, titlebar_h);
+        if !tiled_changed && cols == self.cols && rows == self.rows {
             return;
         }
         self.cols = cols;
         self.rows = rows;
-        self.state.input.geometry.cols = cols;
-        self.state.input.geometry.rows = rows;
-        self.state.input.geometry.titlebar_h = titlebar_h;
+        let geometry = &mut self.state.input.geometry;
+        geometry.cols = cols;
+        geometry.rows = rows;
+        geometry.titlebar_h = titlebar_h;
+        geometry.close_corner = self.csd.corner_close();
         if let Some(surface) = &self.state.xdg_surface {
             let (win_w, win_h) = surface_size(cols, rows, cell_w, cell_h, titlebar_h);
             surface.set_window_geometry(0, 0, win_w as i32, win_h as i32);
@@ -401,11 +409,7 @@ impl Backend {
     }
 
     fn titlebar_logical_h(&self) -> usize {
-        if self.normal_window {
-            CSD_TITLEBAR_H
-        } else {
-            0
-        }
+        self.csd.titlebar_h()
     }
 
     fn titlebar_px(&self) -> usize {
@@ -545,6 +549,7 @@ impl Backend {
             return Ok(true);
         }
         let rows = std::mem::take(&mut self.dirty_rows);
+        let scale = self.renderer.scale();
         let title_h_px = self.titlebar_px();
         let render_result = {
             let Some(buffer) = self.state.buffer.as_mut() else {
@@ -568,7 +573,7 @@ impl Backend {
                             &mut pixels[..width * title_h_px],
                             width,
                             title_h_px,
-                            title(self.normal_window),
+                            title(self.csd.is_normal()),
                         );
                     }
                     self.renderer.render_pixels_argb_rows(
@@ -579,6 +584,9 @@ impl Backend {
                         grid_height,
                         Some(&rows),
                     );
+                    if self.csd.corner_close() {
+                        draw_corner_close_argb(pixels, width, height, scale);
+                    }
                     Ok(())
                 }
                 BufferFormat::Rgb565 => {
@@ -591,7 +599,7 @@ impl Backend {
                             &mut pixels[..width * title_h_px],
                             width,
                             title_h_px,
-                            title(self.normal_window),
+                            title(self.csd.is_normal()),
                         );
                     }
                     self.renderer.render_pixels_565(
@@ -602,6 +610,9 @@ impl Backend {
                         grid_height,
                         Some(&rows),
                     );
+                    if self.csd.corner_close() {
+                        draw_corner_close_565(pixels, width, height, scale);
+                    }
                     Ok(())
                 }
             }
@@ -666,40 +677,6 @@ impl Backend {
         self.has_previous = true;
         self.dirty_rows = rows;
         Ok(true)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_dirty_rows(
-    cols: usize,
-    rows: usize,
-    cells: &[Cell],
-    cursor: (usize, usize),
-    cursor_visible: bool,
-    previous: Option<(&[Cell], (usize, usize), bool)>,
-    out: &mut Vec<usize>,
-) {
-    out.clear();
-    let Some((previous_cells, previous_cursor, previous_cursor_visible)) = previous else {
-        out.extend(0..rows);
-        return;
-    };
-    if previous_cells.len() != cols.saturating_mul(rows) || cells.len() != cols.saturating_mul(rows)
-    {
-        out.extend(0..rows);
-        return;
-    }
-    let cursor_changed = cursor != previous_cursor || cursor_visible != previous_cursor_visible;
-    for row in 0..rows {
-        let start = row * cols;
-        let end = start + cols;
-        let cells_differ = cells[start..end] != previous_cells[start..end];
-        let cursor_affects = cursor_changed
-            && ((cursor_visible && cursor.0 == row)
-                || (previous_cursor_visible && previous_cursor.0 == row));
-        if cells_differ || cursor_affects {
-            out.push(row);
-        }
     }
 }
 
@@ -880,7 +857,12 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
     ) {
         match event {
             xdg_toplevel::Event::Close => state.should_close = true,
-            xdg_toplevel::Event::Configure { width, height, .. } => {
+            xdg_toplevel::Event::Configure {
+                width,
+                height,
+                states,
+            } => {
+                state.tiled = configure_states_tiled(&states);
                 if width > 0 && height > 0 {
                     state.requested_size = Some((width, height));
                 }
@@ -1001,98 +983,5 @@ impl crate::window::WindowBackend for Backend {
 
     fn format_name(&self) -> &'static str {
         Backend::format_name(self)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::grid::Attrs;
-
-    #[test]
-    fn damage_tracks_initial_full_changed_rows_and_cursor() {
-        let mut grid = Grid::new(3, 4);
-        let attrs = Attrs::new();
-        for row in 0..4 {
-            grid.set_cursor(row, 0);
-            for ch in "abc".chars() {
-                grid.put_char(ch, attrs, false);
-            }
-        }
-        grid.set_cursor(0, 0);
-        let mut out = Vec::new();
-        collect_dirty_rows(3, 4, grid.cells(), grid.cursor(), false, None, &mut out);
-        assert_eq!(out, vec![0, 1, 2, 3]);
-
-        let previous = grid.cells().to_vec();
-        collect_dirty_rows(
-            3,
-            4,
-            grid.cells(),
-            grid.cursor(),
-            false,
-            Some((&previous, (0, 0), false)),
-            &mut out,
-        );
-        assert!(out.is_empty());
-
-        let mut changed = grid.clone();
-        changed.set_cursor(1, 1);
-        changed.put_char('Z', attrs, false);
-        changed.set_cursor(0, 0);
-        collect_dirty_rows(
-            3,
-            4,
-            changed.cells(),
-            changed.cursor(),
-            false,
-            Some((&previous, (0, 0), false)),
-            &mut out,
-        );
-        assert_eq!(out, vec![1]);
-
-        // Moving the visible cursor marks both old and new rows.
-        collect_dirty_rows(
-            3,
-            4,
-            grid.cells(),
-            (2, 1),
-            true,
-            Some((&previous, (0, 0), true)),
-            &mut out,
-        );
-        assert_eq!(out, vec![0, 2]);
-        collect_dirty_rows(
-            3,
-            4,
-            grid.cells(),
-            (0, 2),
-            true,
-            Some((&previous, (0, 0), true)),
-            &mut out,
-        );
-        assert_eq!(out, vec![0]);
-        // Visibility change alone repaints the cursor row.
-        collect_dirty_rows(
-            3,
-            4,
-            grid.cells(),
-            (1, 0),
-            false,
-            Some((&previous, (1, 0), true)),
-            &mut out,
-        );
-        assert_eq!(out, vec![1]);
-        // Shape change forces a full redraw.
-        collect_dirty_rows(
-            3,
-            4,
-            grid.cells(),
-            grid.cursor(),
-            false,
-            Some((&previous[..3], (0, 0), false)),
-            &mut out,
-        );
-        assert_eq!(out, vec![0, 1, 2, 3]);
     }
 }

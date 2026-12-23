@@ -16,6 +16,7 @@ pub(crate) struct Geometry {
     pub(crate) cell_w: usize,
     pub(crate) cell_h: usize,
     pub(crate) titlebar_h: usize,
+    pub(crate) close_corner: bool,
 }
 
 struct Xkb {
@@ -44,6 +45,7 @@ impl InputState {
                 cell_w: 1,
                 cell_h: 1,
                 titlebar_h: 0,
+                close_corner: false,
             },
             xkb: None,
             pending_input: Vec::with_capacity(16),
@@ -78,38 +80,23 @@ impl InputState {
     }
 
     fn in_titlebar(&self) -> bool {
-        self.geometry.titlebar_h > 0
-            && self.pointer_pos.1 >= 0.0
-            && self.pointer_pos.1 < self.geometry.titlebar_h as f64
+        crate::csd::pointer_in_titlebar(&self.geometry, self.pointer_pos.0, self.pointer_pos.1)
+    }
+
+    fn in_close_corner(&self) -> bool {
+        crate::csd::pointer_in_close_corner(&self.geometry, self.pointer_pos.0, self.pointer_pos.1)
+    }
+
+    fn close_hit(&self, x: f64, y: f64) -> bool {
+        crate::csd::close_hit(&self.geometry, x, y)
     }
 
     fn window_size(&self) -> (f64, f64) {
-        let width = (self.geometry.cols * self.geometry.cell_w) as f64;
-        let height = (self.geometry.rows * self.geometry.cell_h + self.geometry.titlebar_h) as f64;
-        (width, height)
+        crate::csd::window_size(&self.geometry)
     }
 
     fn resize_edge(&self, x: f64, y: f64) -> Option<xdg_toplevel::ResizeEdge> {
-        if self.geometry.titlebar_h == 0 {
-            return None;
-        }
-        let border = 6.0;
-        let (width, height) = self.window_size();
-        let left = x < border;
-        let right = x >= width - border;
-        let top = y < border;
-        let bottom = y >= height - border;
-        match (left, right, top, bottom) {
-            (true, _, true, _) => Some(xdg_toplevel::ResizeEdge::TopLeft),
-            (_, true, true, _) => Some(xdg_toplevel::ResizeEdge::TopRight),
-            (true, _, _, true) => Some(xdg_toplevel::ResizeEdge::BottomLeft),
-            (_, true, _, true) => Some(xdg_toplevel::ResizeEdge::BottomRight),
-            (true, _, _, _) => Some(xdg_toplevel::ResizeEdge::Left),
-            (_, true, _, _) => Some(xdg_toplevel::ResizeEdge::Right),
-            (_, _, true, _) => Some(xdg_toplevel::ResizeEdge::Top),
-            (_, _, _, true) => Some(xdg_toplevel::ResizeEdge::Bottom),
-            _ => None,
-        }
+        crate::csd::resize_edge(&self.geometry, x, y)
     }
 
     fn emit_mouse(&mut self, kind: MouseEventKind, button: MouseButton) {
@@ -157,7 +144,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 ..
             } => {
                 state.input.pointer_pos = (surface_x, surface_y);
-                if state.input.pointer_focus && !state.input.in_titlebar() {
+                if state.input.pointer_focus
+                    && !state.input.in_titlebar()
+                    && !state.input.in_close_corner()
+                {
                     let button = state.input.pointer_button.unwrap_or(MouseButton::None);
                     state.input.emit_mouse(MouseEventKind::Move, button);
                 }
@@ -176,6 +166,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                         wl_pointer::ButtonState::Pressed => {
                             if mapped == MouseButton::Left {
                                 let (x, y) = state.input.pointer_pos;
+                                if state.input.close_hit(x, y) {
+                                    state.should_close = true;
+                                    state.input.titlebar_press = true;
+                                    return;
+                                }
                                 if let Some(edge) = state.input.resize_edge(x, y) {
                                     if let (Some(seat), Some(toplevel)) =
                                         (state.seat.clone(), state.xdg_toplevel.clone())
@@ -188,11 +183,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                                 if state.input.in_titlebar() {
                                     let (width, _) = state.input.window_size();
                                     let title_h = state.input.geometry.titlebar_h as f64;
-                                    if x >= width - title_h && state.input.geometry.titlebar_h > 0 {
-                                        state.should_close = true;
-                                    } else if x >= width - 2.0 * title_h
-                                        && state.input.geometry.titlebar_h > 0
-                                    {
+                                    if x >= width - 2.0 * title_h {
                                         if let Some(toplevel) = state.xdg_toplevel.clone() {
                                             if state.maximized {
                                                 toplevel.unset_maximized();
@@ -209,10 +200,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                                     state.input.titlebar_press = true;
                                     return;
                                 }
-                                if state.input.in_titlebar() {
-                                    state.input.titlebar_press = true;
-                                    return;
-                                }
+                            }
+                            if state.input.in_titlebar() || state.input.in_close_corner() {
+                                state.input.titlebar_press = true;
+                                return;
                             }
                             state.input.pointer_button = Some(mapped);
                             state.input.emit_mouse(MouseEventKind::Press, mapped);
